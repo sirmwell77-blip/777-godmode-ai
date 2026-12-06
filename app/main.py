@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from app.research import analyze_candles
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -249,6 +250,16 @@ def close_trade(request: Request, trade_id:int, payload:dict):
         c.execute(text("INSERT INTO learning_notes(trade_id,category,review,created_at) VALUES(:id,:cat,:r,:t)"),
                   {"id":trade_id,"cat":category,"r":review,"t":now()})
     return {"closed":True,"profit":profit,"review_saved":True}
+
+@app.post("/api/research/analyze")
+def research_analyze(request: Request, payload: dict):
+    require_user(request)
+    try:
+        result = analyze_candles(payload.get("symbol", ""), payload.get("candles"))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return result
+
 
 @app.get("/api/stats")
 def stats(request: Request):
