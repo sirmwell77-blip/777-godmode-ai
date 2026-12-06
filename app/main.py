@@ -199,14 +199,22 @@ def me(request: Request):
             "is_admin":bool(u["is_admin"])}
 
 @app.get("/api/markets")
-async def markets():
-    # Public market discovery; no account token required.
-    async with httpx.AsyncClient(timeout=20) as client:
-        async with client.stream("GET","https://api.derivws.com/trading/v1/markets") as r:
-            if r.status_code==200:
-                return await r.json()
-    # Fallback to public WebSocket active_symbols request.
-    return {"message":"Use the live market scanner in the browser; public API discovery endpoint may vary."}
+def markets():
+    # Deriv publishes active-symbol discovery and live ticks over its public
+    # WebSocket API. This endpoint describes the feed; the browser opens the
+    # socket so quotes stream directly without a server-side polling proxy.
+    return {
+        "provider": "Deriv",
+        "mode": "public_market_data",
+        "websocket_url": "wss://api.derivws.com/trading/v1/options/ws/public",
+        "authentication_required": False,
+        "requests": {
+            "discover_markets": {"active_symbols": "brief"},
+            "subscribe_ticks": {"ticks": "<symbol_from_active_symbols>", "subscribe": 1}
+        },
+        "live_trading_enabled": False,
+        "note": "Open /dashboard and use the Live Market Scanner for current quotes."
+    }
 
 @app.post("/api/trades")
 def record_trade(request: Request, payload: dict):
