@@ -107,7 +107,7 @@
   }catch(e){finish();output.textContent='Proposal request failed: '+e.message}
  }
  document.getElementById('get-proposal').addEventListener('click',requestProposal);
- product.addEventListener('change',render);
+ product.addEventListener('change',()=>{render();updateResearchCount()});
  style.addEventListener('change',()=>{try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
 })();
 Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json())]).then(([h,u])=>{document.getElementById('status').textContent='Service '+h.status+' · Database '+h.database+' · '+h.mode+' mode · Live trading disabled';document.getElementById('account').textContent='Signed in as '+u.email;document.getElementById('deriv-status').textContent=u.deriv_connected?'Deriv connected · '+(u.deriv_loginid||'Account linked'):'No Deriv account connected yet.'}).catch(()=>{document.getElementById('status').textContent='Unable to load account or service status.'});
@@ -166,7 +166,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  }
  function updateResearchCount(){
    document.getElementById('candle-count').textContent='Research history: '+candles.length+' completed one-second candles (minimum 35).';
-   document.getElementById('analyze-market').disabled=candles.length<35||analysisPending;
+   document.getElementById('analyze-market').disabled=(candles.length<35&&document.getElementById('product-type').value!=='cfd')||analysisPending;
  }
  function collectCandle(epoch, quote){
    if(!Number.isFinite(epoch)||!Number.isFinite(quote)||quote<=0)return;
