@@ -228,6 +228,181 @@ def backtest_directional_proxy(symbol: str, raw_candles: Any, product: str,
     }
 
 
+
+def backtest_digital_contract(symbol: str, raw_ticks: Any, contract_type: str,
+                              expiry_ticks: int = 5, digit: int | None = None,
+                              barrier: float | None = None, barrier2: float | None = None,
+                              pip_size: int = 2) -> dict[str, Any]:
+    """Measure historical tick-path outcomes for one exact Digital contract setup.
+
+    This is an unconditional historical base-rate study, not a predictive model.
+    Non-overlapping expiry windows reduce (but do not eliminate) dependence.
+    """
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
+        raise ValueError("A valid market symbol is required.")
+    if contract_type not in DIGITAL_CONTRACTS:
+        raise ValueError("Unsupported Digital Options contract.")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size, int) or isinstance(pip_size, bool) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    if not isinstance(raw_ticks, list):
+        raise ValueError("Historical ticks must be supplied as a list.")
+    if len(raw_ticks) > 5000:
+        raw_ticks = raw_ticks[-5000:]
+
+    from decimal import Decimal, InvalidOperation
+    from math import sqrt
+
+    ticks = []
+    previous_epoch = -math.inf
+    for index, raw in enumerate(raw_ticks):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Tick {index + 1} must contain epoch and quote.")
+        try:
+            epoch, quote = float(raw["epoch"]), float(raw["quote"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"Tick {index + 1} has missing or invalid epoch/quote.")
+        if not math.isfinite(epoch) or not math.isfinite(quote) or quote <= 0:
+            raise ValueError(f"Tick {index + 1} contains an invalid value.")
+        if epoch < previous_epoch:
+            raise ValueError("Ticks must be ordered by non-decreasing epoch.")
+        ticks.append({"epoch": epoch, "quote": quote, "raw_quote": str(raw["quote"])})
+        previous_epoch = epoch
+
+    if contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER"}:
+        if not isinstance(digit, int) or isinstance(digit, bool) or not 0 <= digit <= 9:
+            raise ValueError("Select a digit or digit barrier from 0 to 9.")
+    if contract_type in {"ONETOUCH", "NOTOUCH", "CALL", "PUT"}:
+        if barrier is None or not math.isfinite(float(barrier)):
+            raise ValueError("Enter the required price barrier for this contract.")
+    if contract_type in {"RANGE", "EXPIRYRANGE"}:
+        if barrier is None or barrier2 is None or not math.isfinite(float(barrier)) or not math.isfinite(float(barrier2)) or float(barrier) == float(barrier2):
+            raise ValueError("Enter two distinct price barriers for this contract.")
+
+    def last_digit(tick):
+        try:
+            formatted = f"{Decimal(tick['raw_quote']):.{pip_size}f}"
+            fractional = formatted.split(".")[1] if "." in formatted else ""
+            return int(fractional[-1]) if fractional else 0
+        except (InvalidOperation, ValueError):
+            return None
+
+    if len(ticks) <= expiry_ticks:
+        raise ValueError(f"Need more than {expiry_ticks} ticks to test this expiry.")
+
+    wins = losses = pushes = up_moves = down_moves = 0
+    tested = 0
+    # Use non-overlapping windows to reduce serial dependence between samples.
+    for start in range(0, len(ticks) - expiry_ticks, expiry_ticks):
+        entry = ticks[start]["quote"]
+        path = [row["quote"] for row in ticks[start + 1:start + expiry_ticks + 1]]
+        expiry = path[-1]
+        outcome = None
+
+        if contract_type == "UPORDOWN":
+            if expiry > entry:
+                up_moves += 1
+            elif expiry < entry:
+                down_moves += 1
+            else:
+                pushes += 1
+            tested += 1
+            continue
+        elif contract_type == "CALL":
+            outcome = "WIN" if expiry > float(barrier) else ("PUSH" if expiry == float(barrier) else "LOSS")
+        elif contract_type == "PUT":
+            outcome = "WIN" if expiry < float(barrier) else ("PUSH" if expiry == float(barrier) else "LOSS")
+        elif contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER", "DIGITODD", "DIGITEVEN"}:
+            final_digit = last_digit(ticks[start + expiry_ticks])
+            if final_digit is None:
+                continue
+            if contract_type == "DIGITMATCH":
+                won = final_digit == digit
+            elif contract_type == "DIGITDIFF":
+                won = final_digit != digit
+            elif contract_type == "DIGITOVER":
+                won = final_digit > digit
+            elif contract_type == "DIGITUNDER":
+                won = final_digit < digit
+            elif contract_type == "DIGITODD":
+                won = final_digit % 2 == 1
+            else:
+                won = final_digit % 2 == 0
+            outcome = "WIN" if won else "LOSS"
+        elif contract_type in {"ONETOUCH", "NOTOUCH"}:
+            touched = any((q >= float(barrier) if float(barrier) >= entry else q <= float(barrier)) for q in path)
+            won = touched if contract_type == "ONETOUCH" else not touched
+            outcome = "WIN" if won else "LOSS"
+        elif contract_type in {"RANGE", "EXPIRYRANGE"}:
+            low, high = sorted((float(barrier), float(barrier2)))
+            stayed_inside = all(low <= q <= high for q in path)
+            won = stayed_inside if contract_type == "RANGE" else not stayed_inside
+            outcome = "WIN" if won else "LOSS"
+
+        tested += 1
+        if outcome == "WIN":
+            wins += 1
+        elif outcome == "LOSS":
+            losses += 1
+        elif outcome == "PUSH":
+            pushes += 1
+
+    decided = wins + losses
+    minimum = 100
+    rate = (100.0 * wins / decided) if decided else None
+    interval = None
+    if decided:
+        # Wilson score interval, 95% confidence; descriptive interval only.
+        z = 1.96
+        p = wins / decided
+        denom = 1 + z*z/decided
+        centre = (p + z*z/(2*decided)) / denom
+        margin = z * sqrt((p*(1-p) + z*z/(4*decided))/decided) / denom
+        interval = [round(max(0.0, centre-margin)*100, 2), round(min(1.0, centre+margin)*100, 2)]
+
+    result = {
+        "symbol": symbol.strip(), "contract_type": contract_type,
+        "expiry_ticks": expiry_ticks, "ticks_supplied": len(ticks),
+        "test_windows": tested, "wins": wins, "losses": losses, "pushes": pushes,
+        "decided_contracts": decided,
+        "historical_win_rate_percent": round(rate, 2) if rate is not None and decided >= minimum else None,
+        "confidence_interval_95_percent": interval if decided >= minimum else None,
+        "minimum_sample_for_rate": minimum,
+        "status": "HISTORICAL BASE RATE ONLY" if decided >= minimum else "INSUFFICIENT SAMPLE — RATE HIDDEN",
+        "method": "chronological historical tick replay using non-overlapping expiry windows",
+        "sample_start_epoch": ticks[0]["epoch"], "sample_end_epoch": ticks[-1]["epoch"],
+        "mode": "research_only",
+        "limitations": [
+            "This is an unconditional historical outcome frequency, not a prediction of the next contract.",
+            "It does not use proposal payout, stake, spread, commission, or execution price; it cannot establish profitability.",
+            "Historical ticks are the ticks collected in this browser session, not a multi-day archive.",
+            "Non-overlapping windows reduce dependence but do not make market observations independent.",
+            "A historical rate is not a guarantee and must not be treated as a future win probability."
+        ],
+    }
+    if contract_type == "UPORDOWN":
+        result.update({
+            "up_move_frequency_percent": round(100*up_moves/tested, 2) if tested >= minimum else None,
+            "down_move_frequency_percent": round(100*down_moves/tested, 2) if tested >= minimum else None,
+            "pushes": pushes,
+            "historical_win_rate_percent": None,
+            "status": "DIRECTIONAL BASE-RATE ONLY" if tested >= minimum else "INSUFFICIENT SAMPLE — RATE HIDDEN",
+            "interpretation": "Rise/Fall up/down frequencies are directional base rates, not a strategy win rate."
+        })
+    if contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER"}:
+        result["digit"] = digit
+    if barrier is not None:
+        result["barrier"] = float(barrier)
+    if barrier2 is not None:
+        result["barrier2"] = float(barrier2)
+    result["sample_period_utc"] = {
+        "start": datetime.fromtimestamp(ticks[0]["epoch"], timezone.utc).isoformat(),
+        "end": datetime.fromtimestamp(ticks[-1]["epoch"], timezone.utc).isoformat()
+    }
+    return result
+
+
 def _validated_candles(symbol: str, raw_candles: Any) -> list[dict[str, float]]:
     """Validate candle data once for the backtest and return normalized OHLC."""
     if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
