@@ -1,4 +1,4 @@
-import os, secrets, hashlib, base64, urllib.parse, time
+import os, secrets, hashlib, base64, urllib.parse, time, logging, re
 from datetime import datetime, timezone
 from typing import Optional
 import httpx
@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -15,10 +16,15 @@ AFFILIATE_ID = os.getenv("DERIV_AFFILIATE_ID", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./777_local.db")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("godmode")
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
-app = FastAPI(title="777 GODMODE AI", version="0.1.0")
+app = FastAPI(title="777 GODMODE AI", version="0.2.0")
 app.add_middleware(SessionMiddleware, secret_key=os.getenv("SESSION_SECRET", "CHANGE-ME-before-deploy"), https_only=os.getenv("COOKIE_SECURE","true").lower()=="true", same_site="lax")
-app.mount("/static", StaticFiles(directory="static"), name="static")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 
 def db_init():
     id_type = "SERIAL PRIMARY KEY" if engine.dialect.name == "postgresql" else "INTEGER PRIMARY KEY AUTOINCREMENT"
@@ -71,22 +77,38 @@ def require_user(request):
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return open("static/index.html", encoding="utf-8").read()
+    return open(os.path.join(BASE_DIR, "static", "index.html"), encoding="utf-8").read()
 
 @app.get("/health")
 def health():
-    return {"status":"ok", "mode":os.getenv("TRADING_MODE","paper"), "live_trading_enabled":False}
+    try:
+        with engine.connect() as c:
+            c.execute(text("SELECT 1"))
+        database = "connected"
+    except SQLAlchemyError:
+        logger.exception("Database health check failed")
+        database = "unavailable"
+    return {"status":"ok" if database == "connected" else "degraded", "database":database, "mode":"research", "live_trading_enabled":False}
 
 @app.post("/register")
 def register(email: str=Form(...), password: str=Form(...)):
     email=email.strip().lower()
-    if len(password)<12: raise HTTPException(400,"Use at least 12 characters.")
+    if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+        raise HTTPException(400, "Enter a valid email address.")
+    if len(password)<12 or len(password)>128:
+        raise HTTPException(400, "Use a password between 12 and 128 characters.")
     try:
         with engine.begin() as c:
             c.execute(text("INSERT INTO users(email,password_hash,created_at) VALUES(:e,:p,:n)"),
                       {"e":email,"p":hash_password(password),"n":now()})
+    except IntegrityError:
+        raise HTTPException(409, "That email is already registered. Please sign in instead.")
+    except SQLAlchemyError:
+        logger.exception("Registration database failure")
+        raise HTTPException(503, "Registration is temporarily unavailable. Please try again later.")
     except Exception:
-        raise HTTPException(400,"Account could not be created. The email may already be registered.")
+        logger.exception("Unexpected registration failure")
+        raise HTTPException(500, "We could not create your account. Please try again later.")
     return RedirectResponse("/?registered=1", status_code=303)
 
 @app.post("/login")
