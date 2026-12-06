@@ -25,7 +25,7 @@
 <section class="panel" id="market-scanner"><p class="eyebrow">LIVE MARKET DATA · PUBLIC DERIV FEED</p><h2>Market scanner</h2><p>Live spot quotes are streamed directly from Deriv's public market-data WebSocket. No trading permission or account token is used for this feed.</p>
 <div class="scanner-controls"><label for="market-symbol">Market</label><select id="market-symbol" disabled><option>Loading available markets…</option></select><button id="scanner-connect" class="button secondary" type="button">Reconnect feed</button></div>
 <div class="quote-card"><div><small>SELECTED MARKET</small><h3 id="quote-name">Waiting for market list…</h3></div><div><small>LIVE QUOTE</small><strong id="quote-price">—</strong></div></div>
-<p id="scanner-status" class="scanner-status" role="status" aria-live="polite">Connecting to Deriv public feed…</p><p id="quote-time" class="muted">No quote received yet.</p><div class="research-controls"><p id="candle-count" class="muted">Research history: collecting one-second candles…</p><button id="analyze-market" class="button" type="button" disabled>Analyse market</button> <button id="backtest-market" class="button secondary" type="button" disabled>Run historical backtest</button></div><div id="backtest-result" class="research-result" aria-live="polite"><p class="muted">Collect at least 80 candles to run a chronological holdout test.</p></div><div id="research-result" class="research-result" aria-live="polite"><p class="notice">The research engine needs at least 35 completed one-second candles. Its evidence score is not a win probability.</p></div><p class="notice">A live quote is market data, not a prediction or trade recommendation. Research output is educational analysis, not an entry instruction.</p>
+<p id="scanner-status" class="scanner-status" role="status" aria-live="polite">Connecting to Deriv public feed…</p><p id="quote-time" class="muted">No quote received yet.</p><div class="digital-plan-controls"><label for="research-expiry-ticks">Digital Options expiry (ticks)<select id="research-expiry-ticks"><option value="1">1 tick</option><option value="2">2 ticks</option><option value="3">3 ticks</option><option value="5" selected>5 ticks</option><option value="10">10 ticks</option><option value="15">15 ticks</option><option value="20">20 ticks</option><option value="30">30 ticks</option></select></label><p class="muted">This is the expiry duration for the selected contract, not a guaranteed holding time or validated optimum.</p></div><div class="research-controls"><p id="candle-count" class="muted">Research history: collecting one-second candles…</p><button id="analyze-market" class="button" type="button" disabled>Analyse market</button> <button id="backtest-market" class="button secondary" type="button" disabled>Run historical backtest</button></div><div id="backtest-result" class="research-result" aria-live="polite"><p class="muted">Collect at least 80 candles to run a chronological holdout test.</p></div><div id="research-result" class="research-result" aria-live="polite"><p class="notice">The research engine needs at least 35 completed one-second candles. Its evidence score is not a win probability.</p></div><p class="notice">A live quote is market data, not a prediction or trade recommendation. Research output is educational analysis, not an entry instruction.</p>
 </section>
 <section class="grid stats"><article class="panel"><small>LEARNING</small><h2>Trade journal</h2><p>Record paper trades and review outcomes, execution quality and risk.</p><a class="button secondary" href="/api/trades" target="_blank" rel="noopener">View journal data</a></article><article class="panel"><small>RISK SIMULATION</small><h2>Recovery research</h2><p>Hybrid Martingale is simulation only. Progression can magnify losses and cannot guarantee recovery.</p></article></section>
 <section class="panel"><h2>System status</h2><p id="status">Checking service…</p><p class="notice">This workspace is paper-only. It does not place live trades, promise returns, or claim a verified win rate. Live execution remains disabled.</p></section><footer>777 GODMODE AI · Independent trading research and record keeping · No profit guarantees</footer></main>
@@ -268,14 +268,36 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        result.textContent='Mismatched analysis response discarded. Please collect fresh candles and retry.';
        return;
      }
-     const title=document.createElement('h3');title.textContent=data.signal+' · '+data.bias;
+     const chosenContract=style.value;
+     const contractNames={UPORDOWN:'Rise / Fall',CALL:'Higher',PUT:'Lower',ONETOUCH:'Touch',NOTOUCH:'No Touch',DIGITMATCH:'Matches',DIGITDIFF:'Differs',DIGITOVER:'Over',DIGITUNDER:'Under',DIGITODD:'Odd',DIGITEVEN:'Even',RANGE:'Stays Between',EXPIRYRANGE:'Goes Outside'};
+     const supportedDirectional=['UPORDOWN','CALL','PUT'].includes(chosenContract);
+     const digitalUnsupported=data.product==='digital'&&!supportedDirectional;
+     const displaySignal=digitalUnsupported?'NO TRADE':data.signal;
+     const displayBias=digitalUnsupported?'CONTRACT MODEL NOT VALIDATED':data.bias;
+     const title=document.createElement('h3');title.textContent=displaySignal+' · '+displayBias;
      const confidence=document.createElement('p');confidence.textContent='Evidence confidence: '+(data.evidence_confidence===null?'Unavailable':data.evidence_confidence+'%')+' — heuristic strength, NOT win probability.';
-     const winrate=document.createElement('p');winrate.textContent='Verified historical win rate: NOT YET VALIDATED. No percentage is published until product-specific out-of-sample tests are completed.';
-     const meta=document.createElement('p');meta.className='muted';meta.textContent='Market: '+requestSymbol+' · Product: '+data.product.toUpperCase()+(data.candles_analysed?' · Sample: '+data.candles_analysed+' closed candles':'');
+     const winrate=document.createElement('p');winrate.textContent='Verified historical win rate: NOT YET VALIDATED. No percentage is published until product-specific, contract-and-expiry out-of-sample tests are completed.';
+     const meta=document.createElement('p');meta.className='muted';meta.textContent='Market: '+((document.getElementById('quote-name').textContent||requestSymbol))+' ('+requestSymbol+') · Product: '+data.product.toUpperCase()+(data.candles_analysed?' · Sample: '+data.candles_analysed+' closed candles':'');
+     const plan=document.createElement('div');plan.className='digital-trade-plan';
+     const planTitle=document.createElement('h4');planTitle.textContent='Contract & expiry plan';plan.appendChild(planTitle);
+     const planLines=[
+       'What is being traded: '+(data.product==='digital'?(contractNames[chosenContract]||chosenContract):data.product.toUpperCase()),
+       'Contract code: '+chosenContract,
+       'Direction: '+(displaySignal==='UP'?(chosenContract==='PUT'?'Not aligned — NO TRADE':'UP / RISE'):displaySignal==='DOWN'?(chosenContract==='CALL'?'Not aligned — NO TRADE':'DOWN / FALL'):'No directional entry'),
+       'Reference price: '+(document.getElementById('quote-price').textContent||'—')+' (live quote, not a guaranteed fill)',
+       'Expiry duration: '+document.getElementById('research-expiry-ticks').value+' ticks',
+       'Exit: Digital contract settles at expiry; early sale is only possible when Deriv offers it and its live value is acceptable.',
+       'Risk control: stake is the amount at risk for a standard loss-at-stake digital contract; conventional CFD-style price SL/TP levels do not apply.'
+     ];
+     planLines.forEach(line=>{const p=document.createElement('p');p.textContent=line;plan.appendChild(p)});
+     const directionMismatch=data.product==='digital'&&((chosenContract==='CALL'&&data.signal==='DOWN')||(chosenContract==='PUT'&&data.signal==='UP'));
      const regime=document.createElement('p');if(data.indicators)regime.textContent='Volatility: '+data.volatility_regime+' · RSI(14): '+data.indicators.rsi_14+' · EMA12: '+data.indicators.ema_12+' · EMA26: '+data.indicators.ema_26;
      const list=document.createElement('ul');(data.evidence||[]).forEach(item=>{const li=document.createElement('li');li.textContent=item;list.appendChild(li)});
-     const note=document.createElement('p');note.className='notice';note.textContent=(data.reason||'Research only. Estimated win probability is intentionally withheld until validated. This signal does not place an order.');
-     result.replaceChildren(title,confidence,winrate,meta,regime,list,note);result.dataset.hasSignal='1';
+     const note=document.createElement('p');note.className='notice';
+     note.textContent=digitalUnsupported?'NO TRADE: the selected Digital contract needs its own barrier/digit/touch prediction engine. A generic UP/DOWN candle signal is not valid evidence for '+(contractNames[chosenContract]||chosenContract)+'.':directionMismatch?'NO TRADE: the selected Higher/Lower contract direction conflicts with the research signal.':(data.reason||'Research only. No order is placed. Expiry selection is user-configured and has not been optimized or validated for this contract.');
+     if(data.product==='digital')result.replaceChildren(title,confidence,winrate,meta,plan,regime,list,note);
+     else result.replaceChildren(title,confidence,winrate,meta,regime,list,note);
+     result.dataset.hasSignal='1';
    }catch(error){if(requestGeneration===marketGeneration)result.textContent=error.message}
    finally{if(requestGeneration===marketGeneration){analysisPending=false;updateResearchCount()}}
  });
