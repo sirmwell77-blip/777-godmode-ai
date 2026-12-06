@@ -13,6 +13,7 @@
   <label>Duration unit <select id="proposal-unit"><option value="m">Minutes</option><option value="s">Seconds</option><option value="t">Ticks</option><option value="h">Hours</option><option value="d">Days</option></select></label>
   <label id="multiplier-field" hidden>Multiplier <input id="proposal-multiplier" type="number" min="1" max="1000" value="10"></label>
   <label id="growth-field" hidden>Accumulator growth rate <input id="proposal-growth" type="number" min="0.01" max="5" step="0.01" value="0.05"></label>
+  <label id="digit-field" hidden>Last digit prediction (0–9) <input id="proposal-digit" type="number" min="0" max="9" step="1" value="5" inputmode="numeric"></label>
  </div>
  <button id="get-proposal" class="button" type="button">Get live contract quote</button>
  <div id="proposal-result" class="research-result" aria-live="polite"><p class="muted">Choose a product and market, then request a quote. No order will be placed.</p></div>
@@ -48,6 +49,7 @@
  function syncFields(){
   document.getElementById('multiplier-field').hidden=product.value!=='multiplier';
   document.getElementById('growth-field').hidden=product.value!=='accumulator';
+  syncDigitField();
   const unit=document.getElementById('proposal-unit');
   if(product.value==='vanilla'){unit.value='d';document.getElementById('proposal-duration').value=1}
   else if(product.value==='turbo'){unit.value='t';document.getElementById('proposal-duration').value=5}
@@ -55,6 +57,16 @@
   else if(product.value==='multiplier'){unit.value='m';document.getElementById('proposal-duration').value=5}
   else {unit.value='m';document.getElementById('proposal-duration').value=5}
  }
+ const digitContracts=new Set(['DIGITMATCH','DIGITDIFF','DIGITOVER','DIGITUNDER']);
+ function syncDigitField(){
+  const field=document.getElementById('digit-field');
+  const required=digitContracts.has(style.value);
+  field.hidden=!required;
+  const input=document.getElementById('proposal-digit');
+  input.required=required;
+  input.setAttribute('aria-required',required?'true':'false');
+ }
+ style.addEventListener('change',syncDigitField);
  const productRender=render;
  render=function(){productRender();syncFields()};
  render();
@@ -68,6 +80,11 @@
   if(!symbol){output.textContent='Select a market first.';return}
   if(!Number.isFinite(amount)||amount<=0||!Number.isInteger(duration)||duration<1||!/^[A-Z0-9]{2,20}$/.test(currency)){output.textContent='Check stake, duration and linked account currency.';return}
   const request={proposal:1,amount,basis:'stake',contract_type:contract,currency,duration,duration_unit:unit,underlying_symbol:symbol,req_id:777};
+  if(digitContracts.has(contract)){
+   const digitInput=document.getElementById('proposal-digit'), digit=Number(digitInput.value);
+   if(!Number.isInteger(digit)||digit<0||digit>9){output.textContent='Enter a last-digit prediction from 0 to 9 for this digit contract.';digitInput.focus();return}
+   request.barrier=String(digit);
+  }
   if(product.value==='multiplier')request.multiplier=Number(document.getElementById('proposal-multiplier').value);
   if(product.value==='accumulator')request.growth_rate=Number(document.getElementById('proposal-growth').value);
   output.textContent='Requesting a live Deriv proposal for '+symbol+'…';
