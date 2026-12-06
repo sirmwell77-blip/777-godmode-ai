@@ -122,8 +122,49 @@
      if(data.error){finish();output.textContent=(data.error.code||'Deriv error')+': '+data.error.message;return}
      const available=data.contracts_for&&data.contracts_for.available;
      if(!Array.isArray(available)){finish();output.textContent='Deriv did not return contract availability for this market. Quote stopped safely.';return}
-     const supported=available.some(item=>item.contract_type===contract);
-     if(!supported){finish();output.textContent='This contract is not currently listed as available for '+symbol+'. Choose another market or product.';return}
+     const contractInfo=available.find(item=>item.contract_type===contract);
+     if(!contractInfo){finish();output.textContent='This contract is not currently listed as available for '+symbol+'. Choose another market or product.';return}
+     // Deriv publishes the current minimum and maximum duration for each
+     // market/contract pair. Validate against those limits before asking for
+     // a proposal; never guess a duration or retry with an arbitrary value.
+     const parseContractDuration=(raw)=>{
+       if(typeof raw!=='string')return null;
+       const match=raw.trim().match(/^(\\d+(?:\\.\\d+)?)([smhdt])$/i);
+       if(!match)return null;
+       const factors={s:1,m:60,h:3600,d:86400,t:null};
+       const unit=match[2].toLowerCase();
+       return {value:Number(match[1]),unit,seconds:factors[unit]===null?null:Number(match[1])*factors[unit]};
+     };
+     const min=parseContractDuration(contractInfo.min_contract_duration);
+     const max=parseContractDuration(contractInfo.max_contract_duration);
+     const factors={s:1,m:60,h:3600,d:86400};
+     const requestedSeconds=unit==='t'?null:duration*factors[unit];
+     const compareDuration=(a,b)=>{
+       if(a.unit==='t'||b.unit==='t')return a.unit===b.unit?Math.sign(a.value-b.value):null;
+       return Math.sign(a.seconds-b.seconds);
+     };
+     if(min&&max){
+       const requested={value:duration,unit,seconds:requestedSeconds};
+       const below=compareDuration(requested,min);
+       const above=compareDuration(requested,max);
+       if(below===null||above===null){
+         finish();
+         output.textContent='Deriv allows '+contractInfo.min_contract_duration+' to '+contractInfo.max_contract_duration+' for '+contract+' on '+symbol+'. Change the duration unit to match the available range, then request the quote again.';
+         return;
+       }
+       if(below<0||above>0){
+         const suggested=below<0?min:max;
+         document.getElementById('proposal-duration').value=String(suggested.value);
+         document.getElementById('proposal-unit').value=suggested.unit;
+         finish();
+         output.textContent='The selected duration is outside Deriv’s current allowed range ('+contractInfo.min_contract_duration+'–'+contractInfo.max_contract_duration+'). I adjusted the duration to '+suggested.value+' '+({s:'seconds',m:'minutes',h:'hours',d:'days',t:'ticks'}[suggested.unit])+'. Review it and tap Get live contract quote again.';
+         return;
+       }
+     }else{
+       finish();
+       output.textContent='Deriv confirmed the contract is listed but did not return readable duration limits. Quote stopped safely rather than guessing. Try another market or contract.';
+       return;
+     }
      ws.send(JSON.stringify(request));return;
     }
     if(data.req_id!==777)return;
