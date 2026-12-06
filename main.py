@@ -1,0 +1,238 @@
+import os, secrets, hashlib, base64, urllib.parse, time
+from datetime import datetime, timezone
+from typing import Optional
+import httpx
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import FastAPI, Request, HTTPException, Form
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.sessions import SessionMiddleware
+from sqlalchemy import create_engine, text
+
+APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
+TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
+AFFILIATE_ID = os.getenv("DERIV_AFFILIATE_ID", "")
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./777_local.db")
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
+app = FastAPI(title="777 GODMODE AI", version="0.1.0")
+app.add_middleware(SessionMiddleware, secret_key=os.getenv("SESSION_SECRET", "CHANGE-ME-before-deploy"), https_only=os.getenv("COOKIE_SECURE","true").lower()=="true", same_site="lax")
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+def db_init():
+    id_type = "SERIAL PRIMARY KEY" if engine.dialect.name == "postgresql" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    with engine.begin() as c:
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS users (
+          id {id_type}, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+          is_admin INTEGER DEFAULT 0, partnership_status TEXT DEFAULT 'pending',
+          deriv_loginid TEXT, deriv_token_enc TEXT, created_at TEXT NOT NULL)"""))
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS trades (
+          id {id_type}, user_id INTEGER NOT NULL, symbol TEXT, contract_type TEXT,
+          direction TEXT, stake REAL, duration INTEGER, confidence REAL, martingale_level INTEGER,
+          mode TEXT, status TEXT, buy_price REAL, sell_price REAL, payout REAL, profit REAL,
+          notes TEXT, created_at TEXT NOT NULL, closed_at TEXT)"""))
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
+          id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
+          created_at TEXT NOT NULL)"""))
+db_init()
+
+def fernet():
+    secret = os.getenv("TOKEN_ENCRYPTION_KEY")
+    if not secret:
+        raise RuntimeError("TOKEN_ENCRYPTION_KEY is not configured")
+    # Derive a Fernet-compatible key from the deployment secret.
+    derived = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest())
+    return Fernet(derived)
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+def hash_password(password: str):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310000)
+    return base64.b64encode(salt + digest).decode()
+
+def verify_password(password, encoded):
+    raw = base64.b64decode(encoded.encode())
+    return secrets.compare_digest(hashlib.pbkdf2_hmac("sha256", password.encode(), raw[:16], 310000), raw[16:])
+
+def current_user(request):
+    uid = request.session.get("uid")
+    if not uid: return None
+    with engine.connect() as c:
+        row = c.execute(text("SELECT * FROM users WHERE id=:id"), {"id":uid}).mappings().first()
+    return dict(row) if row else None
+
+def require_user(request):
+    user = current_user(request)
+    if not user: raise HTTPException(401, "Sign in required")
+    return user
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return open("static/index.html", encoding="utf-8").read()
+
+@app.get("/health")
+def health():
+    return {"status":"ok", "mode":os.getenv("TRADING_MODE","paper"), "live_trading_enabled":False}
+
+@app.post("/register")
+def register(email: str=Form(...), password: str=Form(...)):
+    email=email.strip().lower()
+    if len(password)<12: raise HTTPException(400,"Use at least 12 characters.")
+    try:
+        with engine.begin() as c:
+            c.execute(text("INSERT INTO users(email,password_hash,created_at) VALUES(:e,:p,:n)"),
+                      {"e":email,"p":hash_password(password),"n":now()})
+    except Exception:
+        raise HTTPException(400,"Account could not be created. The email may already be registered.")
+    return RedirectResponse("/?registered=1", status_code=303)
+
+@app.post("/login")
+def login(request: Request, email: str=Form(...), password: str=Form(...)):
+    with engine.connect() as c:
+        row=c.execute(text("SELECT id,password_hash FROM users WHERE email=:e"),{"e":email.strip().lower()}).first()
+    if not row or not verify_password(password,row[1]): raise HTTPException(401,"Invalid email or password")
+    request.session.clear(); request.session["uid"]=row[0]
+    return RedirectResponse("/",status_code=303)
+
+@app.post("/logout")
+def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/",status_code=303)
+
+def pkce():
+    verifier=base64.urlsafe_b64encode(secrets.token_bytes(48)).decode().rstrip("=")
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    return verifier,challenge
+
+@app.get("/deriv/connect")
+def deriv_connect(request: Request, signup: int=0):
+    user=require_user(request)
+    verifier,challenge=pkce()
+    state=secrets.token_urlsafe(32)
+    request.session["oauth_verifier"]=verifier
+    request.session["oauth_state"]=state
+    request.session["oauth_user_id"]=user["id"]
+    redirect_uri=str(request.base_url).rstrip("/")+"/deriv/callback"
+    params={"response_type":"code","client_id":APP_ID,"redirect_uri":redirect_uri,
+            "scope":"trade","state":state,"code_challenge":challenge,"code_challenge_method":"S256"}
+    if signup:
+        params.update({"prompt":"registration","t":TRACKING_TOKEN,"utm_medium":"affiliate","utm_campaign":"777_godmode"})
+        if AFFILIATE_ID: params["utm_source"]=AFFILIATE_ID
+    return RedirectResponse("https://auth.deriv.com/oauth2/auth?"+urllib.parse.urlencode(params),status_code=302)
+
+@app.get("/deriv/callback")
+async def deriv_callback(request: Request, code: Optional[str]=None, state: Optional[str]=None, error: Optional[str]=None):
+    if error: raise HTTPException(400,"Deriv authorisation was cancelled or rejected.")
+    if not code or not state or not secrets.compare_digest(state,request.session.get("oauth_state","")):
+        raise HTTPException(400,"OAuth state validation failed.")
+    verifier=request.session.pop("oauth_verifier",None)
+    uid=request.session.pop("oauth_user_id",None)
+    request.session.pop("oauth_state",None)
+    if not verifier or not uid: raise HTTPException(400,"OAuth session expired. Please reconnect.")
+    redirect_uri=str(request.base_url).rstrip("/")+"/deriv/callback"
+    async with httpx.AsyncClient(timeout=20) as client:
+        r=await client.post("https://auth.deriv.com/oauth2/token",data={
+          "grant_type":"authorization_code","client_id":APP_ID,"code":code,
+          "code_verifier":verifier,"redirect_uri":redirect_uri})
+    if r.status_code!=200: raise HTTPException(502,"Deriv token exchange failed. Please reconnect.")
+    token_data=r.json()
+    token=token_data.get("access_token")
+    if not token: raise HTTPException(502,"Deriv did not return an access token.")
+    # Encrypt tokens at rest. Never expose them to the browser or logs.
+    try: encrypted=fernet().encrypt(token.encode()).decode()
+    except Exception: raise HTTPException(500,"Server token encryption is not configured.")
+    async with httpx.AsyncClient(timeout=20) as client:
+        me=await client.get("https://api.derivws.com/trading/v1/options/accounts",
+                            headers={"Authorization":"Bearer "+token})
+    loginid=None
+    if me.status_code==200:
+        data=me.json()
+        accounts=data.get("data",data.get("accounts",[]))
+        if accounts: loginid=accounts[0].get("loginid") or accounts[0].get("account_id")
+    with engine.begin() as c:
+        c.execute(text("UPDATE users SET deriv_token_enc=:t,deriv_loginid=:l WHERE id=:u"),
+                  {"t":encrypted,"l":loginid,"u":uid})
+    return RedirectResponse("/?connected=1",status_code=303)
+
+@app.get("/api/me")
+def me(request: Request):
+    u=current_user(request)
+    if not u:return {"authenticated":False}
+    return {"authenticated":True,"email":u["email"],"partnership_status":u["partnership_status"],
+            "deriv_connected":bool(u["deriv_token_enc"]),"deriv_loginid":u["deriv_loginid"],
+            "is_admin":bool(u["is_admin"])}
+
+@app.get("/api/markets")
+async def markets():
+    # Public market discovery; no account token required.
+    async with httpx.AsyncClient(timeout=20) as client:
+        async with client.stream("GET","https://api.derivws.com/trading/v1/markets") as r:
+            if r.status_code==200:
+                return await r.json()
+    # Fallback to public WebSocket active_symbols request.
+    return {"message":"Use the live market scanner in the browser; public API discovery endpoint may vary."}
+
+@app.post("/api/trades")
+def record_trade(request: Request, payload: dict):
+    u=require_user(request)
+    if u["partnership_status"] != "verified":
+        raise HTTPException(403, "Partnership eligibility must be verified by an administrator before using trading features.")
+    required={"symbol","contract_type","direction","stake","duration","confidence"}
+    if not required.issubset(payload): raise HTTPException(400,"Missing trade fields")
+    stake=float(payload["stake"])
+    if stake<=0 or stake>float(os.getenv("MAX_PAPER_STAKE","100")): raise HTTPException(400,"Stake outside paper limits")
+    # This app is intentionally paper-only until independent validation and explicit live deployment configuration.
+    with engine.begin() as c:
+        c.execute(text("""INSERT INTO trades(user_id,symbol,contract_type,direction,stake,duration,confidence,
+          martingale_level,mode,status,notes,created_at) VALUES(:u,:s,:ct,:d,:st,:du,:cf,:ml,'paper','open',:n,:t)"""),
+          {"u":u["id"],"s":payload["symbol"],"ct":payload["contract_type"],"d":payload["direction"],
+           "st":stake,"du":int(payload["duration"]),"cf":float(payload["confidence"]),
+           "ml":int(payload.get("martingale_level",0)),"n":payload.get("notes",""),"t":now()})
+    return {"saved":True,"mode":"paper","message":"Paper trade recorded. No live order was placed."}
+
+@app.post("/api/trades/{trade_id}/close")
+def close_trade(request: Request, trade_id:int, payload:dict):
+    u=require_user(request)
+    with engine.begin() as c:
+        row=c.execute(text("SELECT * FROM trades WHERE id=:id AND user_id=:u"),{"id":trade_id,"u":u["id"]}).mappings().first()
+        if not row: raise HTTPException(404,"Trade not found")
+        payout=float(payload.get("payout",0))
+        profit=payout-float(row["stake"])
+        c.execute(text("UPDATE trades SET status='closed',sell_price=:sp,payout=:p,profit=:pr,closed_at=:t WHERE id=:id"),
+                  {"sp":payload.get("sell_price"),"p":payout,"pr":profit,"t":now(),"id":trade_id})
+        category="loss_review" if profit<0 else "win_review"
+        review=payload.get("review") or ("Loss recorded; review prediction, entry, market regime, duration and risk. A loss alone does not prove a bad decision." if profit<0 else "Win recorded; verify process quality rather than assuming the strategy was correct.")
+        c.execute(text("INSERT INTO learning_notes(trade_id,category,review,created_at) VALUES(:id,:cat,:r,:t)"),
+                  {"id":trade_id,"cat":category,"r":review,"t":now()})
+    return {"closed":True,"profit":profit,"review_saved":True}
+
+@app.get("/api/stats")
+def stats(request: Request):
+    u=require_user(request)
+    with engine.connect() as c:
+        rows=c.execute(text("SELECT status,profit FROM trades WHERE user_id=:u"),{"u":u["id"]}).all()
+    closed=[r for r in rows if r[0]=="closed"]
+    wins=sum(1 for r in closed if (r[1] or 0)>0)
+    return {"total":len(rows),"closed":len(closed),"wins":wins,"losses":len(closed)-wins,
+            "win_rate":round(100*wins/len(closed),2) if closed else 0,
+            "net_profit":round(sum((r[1] or 0) for r in closed),2),"mode":"paper"}
+
+@app.get("/api/trades")
+def trades(request: Request):
+    u=require_user(request)
+    with engine.connect() as c:
+        rows=c.execute(text("SELECT id,symbol,contract_type,direction,stake,confidence,martingale_level,status,profit,created_at FROM trades WHERE user_id=:u ORDER BY id DESC LIMIT 100"),{"u":u["id"]}).mappings().all()
+    return [dict(r) for r in rows]
+
+@app.get("/admin")
+def admin(request: Request):
+    u=require_user(request)
+    if not u["is_admin"]: raise HTTPException(403,"Administrator access required")
+    with engine.connect() as c:
+        rows=c.execute(text("SELECT id,email,partnership_status,deriv_loginid,created_at FROM users ORDER BY id DESC LIMIT 200")).mappings().all()
+    return [dict(r) for r in rows]
+
+# Admin bootstrap is intentionally an offline SQL/environment operation, not a public signup flag.
