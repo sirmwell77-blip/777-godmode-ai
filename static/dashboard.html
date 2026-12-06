@@ -413,74 +413,78 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
   const barrierRaw=document.getElementById('research-barrier').value;
   const barrier2Raw=document.getElementById('research-barrier2').value;
   const digit=digitRaw===''?5:Number(digitRaw);
-  autoScanStatus.textContent='Scanning '+digitalContracts.length+' contract types for '+symbol+'…';
-  const cards=[];
+  autoScanResults.replaceChildren();
+  autoScanStatus.textContent='Scanning all '+digitalContracts.length+' contract types for '+symbol+'…';
+  let completed=0,failed=0;
   try{
    for(const [contract,label] of digitalContracts){
     if(!autoScanEnabled||generation!==marketGeneration)break;
-    const payload={symbol,candles:snapshot,ticks,contract_type:contract,expiry_ticks:expiry,
-      digit,barrier:barrierRaw===''?null:Number(barrierRaw),
-      barrier2:barrier2Raw===''?null:Number(barrier2Raw),pip_size:pipSize};
-    const response=await fetch('/api/research/digital-contract',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-    const data=await response.json();
-    if(!response.ok)throw new Error(label+': '+(data.detail||'scan failed'));
-    cards.push({label,data});
-    const currentTitle=document.getElementById('current-analysis-title');
-    const currentShort=document.getElementById('current-analysis-short');
-    const currentDetail=document.getElementById('current-analysis-detail');
-    const currentMarker=document.getElementById('current-analysis-marker');
-    const latestQuote=tickHistory.length?Number(tickHistory[tickHistory.length-1].quote):null;
-    currentTitle.textContent='Current Analysis · '+label;
-    currentShort.textContent=data.model_note||'Contract diagnostics completed; review the detailed evidence.';
-    const evidence=Array.isArray(data.evidence)&&data.evidence.length?data.evidence.join(' | '):'No additional contract-specific evidence was returned.';
-    const metrics=[
-      'Market: '+symbol,
-      'Contract: '+label+' ('+contract+')',
-      'Expiry setting: '+expiry+' ticks',
-      'Latest observed quote: '+(Number.isFinite(latestQuote)?latestQuote:'not available'),
-      'Completed candles: '+snapshot.length,
-      'Ticks in diagnostic sample: '+(data.ticks_available??ticks.length),
-      'Signal: '+(data.signal||'NO TRADE'),
-      'Evidence confidence: '+(data.evidence_confidence===null||data.evidence_confidence===undefined?'not scored':data.evidence_confidence+'/100'),
-      'Estimated win probability: not validated',
-      'Historical win rate: not validated',
-      'Evidence: '+evidence,
-      'Limitations: '+(Array.isArray(data.limitations)?data.limitations.join(' '):'Research-only diagnostics; no order is placed.')
-    ];
-    if(data.digit_distribution)metrics.push('Observed last-digit distribution: '+Object.entries(data.digit_distribution).map(([d,n])=>d+'='+n).join(', '));
-    if(data.observed_target_frequency_percent!==undefined)metrics.push('Observed selected-digit frequency: '+data.observed_target_frequency_percent+'% (historical description, not prediction)');
-    if(data.observed_condition_frequency_percent!==undefined)metrics.push('Observed condition frequency: '+data.observed_condition_frequency_percent+'% (not a forecast)');
-    if(data.barrier_distance_atr!==undefined)metrics.push('Barrier distance: '+data.barrier_distance_atr+' ATR');
-    if(data.inside_range!==undefined)metrics.push('Current price inside selected range: '+(data.inside_range?'Yes':'No'));
-    currentDetail.textContent=metrics.join('\\n');
-    currentMarker.textContent=(data.signal==='NO TRADE'?'NO TRADE · ':'RESEARCH SIGNAL · ')+(data.estimated_win_probability===null?'No calibrated win probability; research only.':'See validated model details.');
-    if(generation!==marketGeneration)break;
     const card=document.createElement('article');
     card.className='panel';
-    const title=document.createElement('h3');title.textContent=label+' · '+data.signal;
+    const title=document.createElement('h3');title.textContent=label+' · SCANNING';
     const meta=document.createElement('p');meta.className='muted';
-    meta.textContent='Market: '+symbol+' · Expiry: '+expiry+' ticks · Candles: '+snapshot.length+' · Ticks: '+data.ticks_available;
-    const note=document.createElement('p');note.textContent=data.model_note||'Contract diagnostics completed.';
-    const stats=document.createElement('p');
-    if(data.digit_distribution){
-      stats.textContent='Observed digit distribution (not predictive): '+Object.entries(data.digit_distribution).map(([d,n])=>d+': '+n).join(' · ');
-    }else if(data.barrier_distance_atr!==undefined){
-      stats.textContent='Barrier distance: '+data.barrier_distance_atr+' ATR';
-    }else if(data.inside_range!==undefined){
-      stats.textContent='Current price inside selected range: '+(data.inside_range?'Yes':'No')+' · Distance to nearest edge: '+data.distance_to_nearest_edge;
-    }else{stats.textContent='Evidence strength: '+(data.evidence_confidence===null?'Not scored':data.evidence_confidence+' / 100');}
-    card.append(title,meta,note,stats);
+    meta.textContent='Market: '+symbol+' · Contract: '+contract+' · Expiry: '+expiry+' ticks';
+    const note=document.createElement('p');note.textContent='Requesting contract-specific diagnostics…';
+    const stats=document.createElement('p');stats.textContent='Win probability: N/A · Historical win rate: N/A';
     const disclaimer=document.createElement('p');disclaimer.className='notice';
-    disclaimer.textContent='Research diagnostics only. No calibrated win probability; no order placed.';
-    card.appendChild(disclaimer);
-    if(generation===marketGeneration)autoScanResults.appendChild(card);
+    disclaimer.textContent='No validated contract-specific percentage is available yet.';
+    card.append(title,meta,note,stats,disclaimer);
+    autoScanResults.appendChild(card);
+    try{
+     const payload={symbol,candles:snapshot,ticks,contract_type:contract,expiry_ticks:expiry,
+       digit,barrier:barrierRaw===''?null:Number(barrierRaw),
+       barrier2:barrier2Raw===''?null:Number(barrier2Raw),pip_size:pipSize};
+     const response=await fetch('/api/research/digital-contract',{method:'POST',
+       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+     let data;
+     try{data=await response.json()}catch(_){throw new Error('Server returned an unreadable response.')}
+     if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
+     if(generation!==marketGeneration)break;
+     completed++;
+     title.textContent=label+' · '+(data.signal||'NO TRADE');
+     note.textContent=data.model_note||'Contract diagnostics completed.';
+     meta.textContent='Market: '+symbol+' · Contract: '+contract+' · Expiry: '+expiry+' ticks · Candles: '+snapshot.length+' · Ticks: '+(data.ticks_available??ticks.length);
+     const probability=(data.win_probability_status==='VALIDATED'&&Number.isFinite(data.estimated_win_probability))
+       ?data.estimated_win_probability+'%':'N/A — not validated';
+     const historical=(data.historical_win_rate_status==='VALIDATED'&&Number.isFinite(data.historical_win_rate))
+       ?data.historical_win_rate+'%':'N/A — not validated';
+     let diagnostic='Win probability: '+probability+' · Historical win rate: '+historical;
+     if(data.digit_distribution)diagnostic+=' · Observed digits: '+Object.entries(data.digit_distribution).map(([d,n])=>d+': '+n).join(' / ')+' (descriptive only)';
+     else if(data.barrier_distance_atr!==undefined)diagnostic+=' · Barrier distance: '+data.barrier_distance_atr+' ATR';
+     else if(data.inside_range!==undefined)diagnostic+=' · Current price inside range: '+(data.inside_range?'Yes':'No');
+     else if(data.evidence_confidence!==null&&data.evidence_confidence!==undefined)diagnostic+=' · Evidence score: '+data.evidence_confidence+'/100 (not win probability)';
+     stats.textContent=diagnostic;
+     disclaimer.textContent='Research diagnostics only. No calibrated winning percentage; no order placed.';
+     const currentTitle=document.getElementById('current-analysis-title');
+     const currentShort=document.getElementById('current-analysis-short');
+     const currentDetail=document.getElementById('current-analysis-detail');
+     const currentMarker=document.getElementById('current-analysis-marker');
+     const latestQuote=tickHistory.length?Number(tickHistory[tickHistory.length-1].quote):null;
+     currentTitle.textContent='Current Analysis · '+label;
+     currentShort.textContent=data.model_note||'Contract diagnostics completed; review the detailed evidence.';
+     const evidence=Array.isArray(data.evidence)&&data.evidence.length?data.evidence.join(' | '):'No additional contract-specific evidence was returned.';
+     currentDetail.textContent=[
+       'Market: '+symbol,'Contract: '+label+' ('+contract),'Expiry: '+expiry+' ticks',
+       'Latest observed quote: '+(Number.isFinite(latestQuote)?latestQuote:'not available'),
+       'Completed candles: '+snapshot.length,'Ticks in diagnostic sample: '+(data.ticks_available??ticks.length),
+       'Signal: '+(data.signal||'NO TRADE'),'Evidence confidence: '+(data.evidence_confidence??'not scored'),
+       'Estimated win probability: '+probability,'Historical win rate: '+historical,
+       'Evidence: '+evidence,
+       'Limitations: '+(Array.isArray(data.limitations)?data.limitations.join(' '):'Research-only diagnostics; no order is placed.')
+     ].join('\\n');
+     currentMarker.textContent=(data.signal==='NO TRADE'?'NO TRADE · ':'RESEARCH SIGNAL · ')+'Win probability and historical rate are not validated.';
+    }catch(contractError){
+     failed++;
+     title.textContent=label+' · SCAN ERROR';
+     note.textContent=contractError.message;
+     stats.textContent='Win probability: N/A · Historical win rate: N/A';
+     disclaimer.textContent='This contract failed to return diagnostics. Other contract scans will continue.';
+    }
+    if(generation===marketGeneration)autoScanStatus.textContent='Scanning '+symbol+' · '+(completed+failed)+'/'+digitalContracts.length+' checked · '+completed+' reports · '+failed+' errors';
    }
    if(generation===marketGeneration){
-    autoScanStatus.textContent='Last automatic scan: '+new Date().toLocaleTimeString()+' · '+cards.length+'/'+digitalContracts.length+' contract reports · '+symbol;
+    autoScanStatus.textContent='Scan finished: '+completed+' reports · '+failed+' errors · '+symbol+' · '+new Date().toLocaleTimeString();
    }
-  }catch(error){
-   if(generation===marketGeneration)autoScanStatus.textContent='Automatic scan paused by an error: '+error.message;
   }finally{autoScanBusy=false}
  }
  setInterval(()=>{
