@@ -184,8 +184,8 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  }
  document.getElementById('analyze-market').addEventListener('click',async()=>{
    const result=document.getElementById('research-result');
-   const requestGeneration=marketGeneration, requestSymbol=selected, snapshot=candles.slice(-120);
-   if(snapshot.length<35)return;
+   const requestGeneration=marketGeneration, requestSymbol=selected, snapshot=candles.slice(-120), selectedProduct=document.getElementById('product-type').value;
+   if(snapshot.length<35&&selectedProduct!=='cfd')return;
    analysisPending=true;updateResearchCount();
    result.textContent='Analysing '+snapshot.length+' candles for '+requestSymbol+'…';
    try{
