@@ -253,3 +253,134 @@ def _validated_candles(symbol: str, raw_candles: Any) -> list[dict[str, float]]:
         candles.append({"epoch": epoch, "open": o, "high": h, "low": low, "close": close})
         previous_epoch = epoch
     return candles
+
+
+
+DIGITAL_CONTRACTS = {
+    "UPORDOWN", "CALL", "PUT", "ONETOUCH", "NOTOUCH",
+    "DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER",
+    "DIGITODD", "DIGITEVEN", "RANGE", "EXPIRYRANGE",
+}
+
+
+def analyze_digital_contract(symbol: str, raw_candles: Any, raw_ticks: Any,
+                             contract_type: str, expiry_ticks: int = 5,
+                             digit: int | None = None, barrier: float | None = None,
+                             barrier2: float | None = None, pip_size: int = 2) -> dict[str, Any]:
+    """Contract-aware diagnostics. Unsupported/unvalidated edges always remain NO TRADE."""
+    if contract_type not in DIGITAL_CONTRACTS:
+        raise ValueError("Unsupported Digital Options contract.")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size, int) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    candles = _validated_candles(symbol, raw_candles)
+    if len(candles) < 35:
+        raise ValueError("At least 35 completed candles are required.")
+    base = analyze_candles(symbol, raw_candles, "digital")
+    ticks = raw_ticks if isinstance(raw_ticks, list) else []
+    if len(ticks) > 5000:
+        ticks = ticks[-5000:]
+    clean_ticks = []
+    for item in ticks:
+        try:
+            quote = float(item.get("quote")) if isinstance(item, dict) else float(item)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(quote) and quote > 0:
+            clean_ticks.append(item if isinstance(item, dict) else {"quote": str(quote)})
+    result = {
+        "symbol": symbol, "contract_type": contract_type, "contract_name": {
+            "UPORDOWN":"Rise / Fall","CALL":"Higher","PUT":"Lower",
+            "ONETOUCH":"Touch","NOTOUCH":"No Touch","DIGITMATCH":"Matches",
+            "DIGITDIFF":"Differs","DIGITOVER":"Over","DIGITUNDER":"Under",
+            "DIGITODD":"Odd","DIGITEVEN":"Even","RANGE":"Stays Between",
+            "EXPIRYRANGE":"Goes Outside",
+        }[contract_type],
+        "signal": "NO TRADE", "bias": "CONTRACT-SPECIFIC EVIDENCE ONLY",
+        "expiry_ticks": expiry_ticks, "candles_analysed": len(candles),
+        "ticks_available": len(clean_ticks), "evidence_confidence": None,
+        "estimated_win_probability": None, "historical_win_rate": None,
+        "evidence": [], "mode": "research_only",
+    }
+    if contract_type == "UPORDOWN":
+        result.update({"signal": base["signal"], "bias": base["bias"],
+                       "evidence_confidence": base["evidence_confidence"],
+                       "evidence": base["evidence"],
+                       "model_note": "Directional candle model; not a calibrated contract win probability."})
+    elif contract_type in {"CALL", "PUT"}:
+        if barrier is None or not math.isfinite(float(barrier)):
+            result["model_note"] = "Enter the contract's price barrier to evaluate Higher/Lower. No barrier was supplied."
+        else:
+            last = candles[-1]["close"]
+            distance = float(barrier) - last
+            atr = base["indicators"]["atr_14"]
+            result["barrier"] = float(barrier)
+            result["barrier_distance"] = round(distance, 8)
+            result["barrier_distance_atr"] = round(distance / atr, 3) if atr else None
+            aligned = (contract_type == "CALL" and base["signal"] == "UP" and last >= float(barrier)) or (contract_type == "PUT" and base["signal"] == "DOWN" and last <= float(barrier))
+            result["signal"] = "NO TRADE"
+            result["model_note"] = "Barrier distance and trend are shown as diagnostics only. A validated expiry-specific Higher/Lower model is not yet available."
+            result["evidence"] = base["evidence"] + [f"Current close is {abs(distance):.8g} from the selected barrier; trend alignment={bool(aligned)}."]
+    elif contract_type in {"DIGITMATCH","DIGITDIFF","DIGITOVER","DIGITUNDER","DIGITODD","DIGITEVEN"}:
+        if len(clean_ticks) < 100:
+            result["model_note"] = "Collect at least 100 recent ticks before digit-frequency diagnostics are available."
+        else:
+            from collections import Counter
+            from decimal import Decimal, InvalidOperation
+            digits = []
+            for item in clean_ticks:
+                raw = str(item.get("quote", ""))
+                try:
+                    formatted = f"{Decimal(raw):.{pip_size}f}"
+                    fractional = formatted.split(".")[1] if "." in formatted else formatted
+                    digits.append(int(fractional[-1]) if fractional else 0)
+                except (InvalidOperation, ValueError):
+                    continue
+            counts = Counter(digits)
+            observed = {str(i): counts.get(i, 0) for i in range(10)}
+            result["digit_distribution"] = observed
+            result["digit_sample_size"] = len(digits)
+            result["selected_digit"] = digit
+            result["model_note"] = "Observed last-digit frequencies are descriptive, not predictive. Digit contracts remain NO TRADE until a validated, statistically significant out-of-sample model exists."
+            result["evidence"] = [f"Digit {i}: {counts.get(i, 0)} of {len(digits)} ticks ({100*counts.get(i, 0)/len(digits):.2f}%)." for i in range(10)]
+            if contract_type in {"DIGITMATCH","DIGITDIFF"}:
+                if digit is None or isinstance(digit, bool) or not 0 <= digit <= 9:
+                    raise ValueError("Select a target digit from 0 to 9.")
+                result["observed_target_frequency_percent"] = round(100*counts.get(digit, 0)/len(digits), 2)
+            elif contract_type in {"DIGITOVER","DIGITUNDER"}:
+                if digit is None or isinstance(digit, bool) or not 0 <= digit <= 9:
+                    raise ValueError("Select a digit barrier from 0 to 9.")
+                n = sum(v for k,v in counts.items() if (k > digit if contract_type=="DIGITOVER" else k < digit))
+                result["observed_condition_frequency_percent"] = round(100*n/len(digits), 2)
+            else:
+                n = sum(v for k,v in counts.items() if (k % 2 == 0 if contract_type=="DIGITEVEN" else k % 2 == 1))
+                result["observed_condition_frequency_percent"] = round(100*n/len(digits), 2)
+    elif contract_type in {"ONETOUCH","NOTOUCH"}:
+        if barrier is None or not math.isfinite(float(barrier)):
+            result["model_note"] = "Enter a price barrier to calculate its distance from the current market."
+        else:
+            last = candles[-1]["close"]
+            atr = base["indicators"]["atr_14"]
+            distance = abs(float(barrier)-last)
+            result.update({"barrier":float(barrier),"barrier_distance":round(distance,8),
+                           "barrier_distance_atr":round(distance/atr,3) if atr else None,
+                           "atr_14":atr,"volatility_regime":base["volatility_regime"]})
+            result["model_note"] = "Barrier distance and ATR are risk diagnostics, not a Touch/No Touch probability. No validated touch-path model is available; NO TRADE."
+    elif contract_type in {"RANGE","EXPIRYRANGE"}:
+        if barrier is None or barrier2 is None or not math.isfinite(float(barrier)) or not math.isfinite(float(barrier2)) or float(barrier)==float(barrier2):
+            result["model_note"] = "Enter two distinct price barriers to inspect the selected range."
+        else:
+            low, high = sorted((float(barrier),float(barrier2)))
+            last = candles[-1]["close"]
+            result.update({"lower_barrier":low,"upper_barrier":high,
+                           "inside_range":low <= last <= high,
+                           "distance_to_nearest_edge":round(min(abs(last-low),abs(high-last)),8),
+                           "atr_14":base["indicators"]["atr_14"]})
+            result["model_note"] = "Current range position is descriptive only. No validated expiry-path probability model exists; NO TRADE."
+    result["limitations"] = [
+        "NO TRADE is intentional until the selected contract has a validated model.",
+        "Observed frequencies and evidence scores are not winning probabilities.",
+        "No live order is placed by this research endpoint.",
+    ]
+    return result
