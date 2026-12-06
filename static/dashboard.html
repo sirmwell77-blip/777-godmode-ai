@@ -189,20 +189,22 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    analysisPending=true;updateResearchCount();
    result.textContent='Analysing '+snapshot.length+' candles for '+requestSymbol+'…';
    try{
-     const response=await fetch('/api/research/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:requestSymbol,candles:snapshot})});
+     const response=await fetch('/api/research/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:requestSymbol,candles:snapshot,product:document.getElementById("product-type").value})});
      const data=await response.json();
      if(requestGeneration!==marketGeneration||requestSymbol!==selected)return;
      if(!response.ok)throw new Error(data.detail||'Research analysis failed.');
-     if(data.symbol!==requestSymbol||data.candles_analysed!==snapshot.length){
+     if(data.product!=='cfd'&&(data.symbol!==requestSymbol||data.candles_analysed!==snapshot.length)){
        result.textContent='Mismatched analysis response discarded. Please collect fresh candles and retry.';
        return;
      }
-     const title=document.createElement('h3');title.textContent=data.bias+' · Evidence '+data.evidence_score+'/3';
-     const regime=document.createElement('p');regime.textContent='Volatility: '+data.volatility_regime+' · RSI(14): '+data.indicators.rsi_14+' · EMA12: '+data.indicators.ema_12+' · EMA26: '+data.indicators.ema_26;
-     const list=document.createElement('ul');data.evidence.forEach(item=>{const li=document.createElement('li');li.textContent=item;list.appendChild(li)});
-     const meta=document.createElement('p');meta.className='muted';meta.textContent='Market: '+requestSymbol+' · Sample: '+snapshot.length+' candles · From '+new Date(snapshot[0].epoch*1000).toLocaleString()+' to '+new Date(snapshot[snapshot.length-1].epoch*1000).toLocaleString();
-     const note=document.createElement('p');note.className='notice';note.textContent='Research evidence only — not a probability, trade instruction or guarantee. '+data.candles_analysed+' candles analysed.';
-     result.replaceChildren(title,meta,regime,list,note);
+     const title=document.createElement('h3');title.textContent=data.signal+' · '+data.bias;
+     const confidence=document.createElement('p');confidence.textContent='Evidence confidence: '+(data.evidence_confidence===null?'Unavailable':data.evidence_confidence+'%')+' — heuristic strength, NOT win probability.';
+     const winrate=document.createElement('p');winrate.textContent='Verified historical win rate: NOT YET VALIDATED. No percentage is published until product-specific out-of-sample tests are completed.';
+     const meta=document.createElement('p');meta.className='muted';meta.textContent='Market: '+requestSymbol+' · Product: '+data.product.toUpperCase()+(data.candles_analysed?' · Sample: '+data.candles_analysed+' closed candles':'');
+     const regime=document.createElement('p');if(data.indicators)regime.textContent='Volatility: '+data.volatility_regime+' · RSI(14): '+data.indicators.rsi_14+' · EMA12: '+data.indicators.ema_12+' · EMA26: '+data.indicators.ema_26;
+     const list=document.createElement('ul');(data.evidence||[]).forEach(item=>{const li=document.createElement('li');li.textContent=item;list.appendChild(li)});
+     const note=document.createElement('p');note.className='notice';note.textContent=(data.reason||'Research only. Estimated win probability is intentionally withheld until validated. This signal does not place an order.');
+     result.replaceChildren(title,confidence,winrate,meta,regime,list,note);
    }catch(error){if(requestGeneration===marketGeneration)result.textContent=error.message}
    finally{if(requestGeneration===marketGeneration){analysisPending=false;updateResearchCount()}}
  });
