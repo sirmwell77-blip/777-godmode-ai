@@ -44,6 +44,27 @@ class ResearchEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid OHLC"):
             analyze_candles("TEST", rows)
 
+    def test_strong_uptrend_emits_up_signal_but_no_win_probability(self):
+        result = analyze_candles("TEST", candles_from_closes([100 + i for i in range(40)]), "digital")
+        self.assertEqual(result["signal"], "UP")
+        self.assertGreater(result["evidence_confidence"], 0)
+        self.assertIsNone(result["estimated_win_probability"])
+        self.assertIsNone(result["historical_win_rate"])
+
+    def test_mixed_market_emits_no_trade(self):
+        result = analyze_candles("TEST", candles_from_closes([100] * 40), "turbo")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["evidence_confidence"], 0)
+
+    def test_cfd_stops_without_mt5_integration(self):
+        result = analyze_candles("TEST", [], "cfd")
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertIn("MT5", result["reason"])
+
+    def test_rejects_unknown_product(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported trading product"):
+            analyze_candles("TEST", candles_from_closes([100] * 40), "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()
