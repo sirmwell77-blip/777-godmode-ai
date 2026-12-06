@@ -191,6 +191,47 @@ async def deriv_callback(request: Request, code: Optional[str]=None, state: Opti
                   {"t":encrypted,"l":loginid,"u":uid})
     return RedirectResponse("/dashboard?connected=1",status_code=303)
 
+@app.get("/api/deriv/account")
+async def deriv_account(request: Request):
+    """Return linked Options account currency without exposing its OAuth token."""
+    u = current_user(request)
+    if not u:
+        raise HTTPException(401, "Sign in required.")
+    encrypted = u["deriv_token_enc"]
+    loginid = u["deriv_loginid"]
+    if not encrypted or not loginid:
+        raise HTTPException(409, "Connect a Deriv account first.")
+    try:
+        token = fernet().decrypt(encrypted.encode()).decode()
+    except (InvalidToken, ValueError):
+        raise HTTPException(503, "Stored Deriv connection needs to be renewed.")
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.get(
+                "https://api.derivws.com/trading/v1/options/accounts",
+                headers={"Authorization": "Bearer " + token}
+            )
+        if response.status_code == 401:
+            raise HTTPException(401, "Deriv authorisation expired. Reconnect your account.")
+        if response.status_code != 200:
+            raise HTTPException(502, "Could not retrieve Deriv account details.")
+        payload = response.json()
+        accounts = payload.get("data", payload.get("accounts", []))
+        if isinstance(accounts, dict):
+            accounts = [accounts]
+        account = next((a for a in accounts if
+                        (a.get("loginid") or a.get("account_id")) == loginid), None)
+        if not account:
+            raise HTTPException(404, "Linked Deriv Options account was not found.")
+        currency = account.get("currency")
+        if not currency:
+            raise HTTPException(502, "Deriv did not return the linked account currency.")
+        return {"connected": True, "loginid": loginid, "currency": currency}
+    except HTTPException:
+        raise
+    except httpx.HTTPError:
+        raise HTTPException(502, "Deriv account lookup failed. Try again.")
+
 @app.get("/api/me")
 def me(request: Request):
     u=current_user(request)
