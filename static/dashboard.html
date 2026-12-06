@@ -203,16 +203,28 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    selected=symbol;candles=[];activeCandle=null;lastTickAt=0;feedLive=true;updateResearchCount();const panel=document.getElementById('research-result');panel.dataset.hasSignal='0';panel.textContent='Collecting fresh candles for '+symbol+'…';const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
    socket.send(JSON.stringify({ticks:symbol,subscribe:1,req_id:2}));
  }
+ function isMarketFresh(){
+  return !!(socket&&socket.readyState===WebSocket.OPEN&&lastTickAt>0&&Date.now()-lastTickAt<=30000);
+ }
  function updateResearchCount(){
-   document.getElementById('candle-count').textContent='Research history: '+candles.length+' completed one-second candles (minimum 35).';
-   document.getElementById('analyze-market').disabled=(candles.length<35&&document.getElementById('product-type').value!=='cfd')||analysisPending;
-   document.getElementById('backtest-market').disabled=candles.length<80||analysisPending;
+  const fresh=isMarketFresh();
+  document.getElementById('candle-count').textContent='Research history: '+candles.length+' completed one-second candles (minimum 35) · '+(fresh?'live feed fresh':'feed needs a recent tick');
+  document.getElementById('analyze-market').disabled=(candles.length<35&&document.getElementById('product-type').value!=='cfd')||analysisPending||!fresh;
+  document.getElementById('backtest-market').disabled=candles.length<80||analysisPending||!fresh;
  }
  document.getElementById('backtest-market').addEventListener('click',async()=>{
    const out=document.getElementById('backtest-result');
    const snapshot=candles.slice(-500), product=document.getElementById('product-type').value, symbol=selected;
    if(product==='cfd'){out.textContent='CFD backtesting requires MT5 historical data and is not available yet.';return}
-   if(!feedLive||!lastTickAt||Date.now()-lastTickAt>10000){out.textContent='Backtest blocked: reconnect and collect fresh market data first.';return}
+   if(!isMarketFresh()){
+    const age=lastTickAt?Math.round((Date.now()-lastTickAt)/1000):null;
+    out.textContent=(!socket||socket.readyState!==WebSocket.OPEN)
+     ?'Backtest paused: the Deriv feed is disconnected. Tap Reconnect feed and wait for a new tick.'
+     :!lastTickAt
+      ?'Backtest paused: no tick has arrived for the selected market yet. Reconnect or select another active market.'
+      :'Backtest paused: the last tick was '+age+' seconds ago. Waiting for a fresh tick (within 30 seconds).';
+    updateResearchCount();return
+   }
    if(snapshot.length<80){out.textContent='At least 80 completed candles are required. Current sample: '+snapshot.length+'.';return}
    out.textContent='Running chronological holdout test…';
    try{
@@ -243,7 +255,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  document.getElementById('analyze-market').addEventListener('click',async()=>{
    const result=document.getElementById('research-result');
    const requestGeneration=marketGeneration, requestSymbol=selected, snapshot=candles.slice(-120), selectedProduct=document.getElementById('product-type').value;
-   if(!feedLive||!lastTickAt||Date.now()-lastTickAt>10000){result.textContent='NO FRESH SIGNAL — the market feed is disconnected or stale. Reconnect and wait for fresh ticks.';return}
+   if(!isMarketFresh()){result.textContent='NO FRESH SIGNAL — the Deriv feed is disconnected or no tick has arrived in the last 30 seconds. Reconnect or select an active market.';updateResearchCount();return}
    if(snapshot.length<35&&selectedProduct!=='cfd')return;
    analysisPending=true;updateResearchCount();
    result.textContent='Analysing '+snapshot.length+' candles for '+requestSymbol+'…';
@@ -270,7 +282,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  select.addEventListener('change',()=>subscribe(select.value));
  button.addEventListener('click',connect);
  connect();
- setInterval(()=>{if(feedLive&&lastTickAt&&Date.now()-lastTickAt>10000){feedLive=false;markResearchStale('No market tick has arrived for more than 10 seconds.');setStatus('STALE FEED · no tick received for 10 seconds. Reconnect to refresh.')}},2000);
+ setInterval(()=>{if(lastTickAt&&Date.now()-lastTickAt>30000){markResearchStale('No market tick has arrived for more than 30 seconds.');setStatus('WAITING FOR TICK · no update in 30 seconds. Reconnect or select another active market.')}updateResearchCount()},2000);
 })();
 </script><script>
 (async()=>{
