@@ -53,7 +53,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  }
  function subscribe(symbol){
    if(!socket||socket.readyState!==WebSocket.OPEN)return;
-   selected=symbol;const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
+   selected=symbol;candles=[];activeCandle=null;updateResearchCount();document.getElementById('research-result').textContent='Collecting fresh candles for '+symbol+'…';const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
    socket.send(JSON.stringify({ticks:symbol,subscribe:1,req_id:2}));
  }
  function updateResearchCount(){
