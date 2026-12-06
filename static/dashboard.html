@@ -161,9 +161,11 @@
          return;
        }
      }else{
-       finish();
-       output.textContent='Deriv confirmed the contract is listed but did not return readable duration limits. Quote stopped safely rather than guessing. Try another market or contract.';
-       return;
+       // The current public API may omit duration metadata for a listed contract.
+       // Do not invent limits or silently alter the user's selection: submit the
+       // requested proposal and let Deriv validate it. A proposal is quote-only;
+       // any TradingDurationNotAllowed response is displayed verbatim below.
+       output.textContent='Duration limits were not included in Deriv’s availability response. Asking Deriv to validate the selected duration with a quote request…';
      }
      ws.send(JSON.stringify(request));return;
     }
