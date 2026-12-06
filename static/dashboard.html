@@ -309,7 +309,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        result.textContent='Mismatched analysis response discarded. Please collect fresh candles and retry.';
        return;
      }
-     const chosenContract=style.value;
+     const chosenContract=document.getElementById('contract-style').value;
      const contractNames={UPORDOWN:'Rise / Fall',CALL:'Higher',PUT:'Lower',ONETOUCH:'Touch',NOTOUCH:'No Touch',DIGITMATCH:'Matches',DIGITDIFF:'Differs',DIGITOVER:'Over',DIGITUNDER:'Under',DIGITODD:'Odd',DIGITEVEN:'Even',RANGE:'Stays Between',EXPIRYRANGE:'Goes Outside'};
      const supportedDirectional=['UPORDOWN','CALL','PUT'].includes(chosenContract);
      const digitalUnsupported=data.product==='digital'&&!supportedDirectional;
