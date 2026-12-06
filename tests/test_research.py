@@ -1,6 +1,6 @@
 import unittest
 
-from app.research import analyze_candles, backtest_directional_proxy
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract
 
 
 def candles_from_closes(closes):
@@ -82,6 +82,47 @@ class ResearchEngineTests(unittest.TestCase):
     def test_backtest_rejects_cfd(self):
         with self.assertRaisesRegex(ValueError, "five Options"):
             backtest_directional_proxy("TEST", candles_from_closes([100] * 100), "cfd")
+
+
+    def test_digital_rise_fall_uses_directional_engine(self):
+        rows = candles_from_closes([100 + i for i in range(40)])
+        result = analyze_digital_contract("TEST", rows, [], "UPORDOWN", 5)
+        self.assertEqual(result["signal"], "UP")
+        self.assertEqual(result["contract_type"], "UPORDOWN")
+
+    def test_digit_contract_reports_observed_frequency_but_no_trade(self):
+        rows = candles_from_closes([100 + i * 0.01 for i in range(40)])
+        ticks = [{"quote": f"100.0{i % 10}"} for i in range(200)]
+        result = analyze_digital_contract("TEST", rows, ticks, "DIGITMATCH", 5, digit=5, pip_size=2)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["digit_sample_size"], 200)
+        self.assertIsNotNone(result["observed_target_frequency_percent"])
+        self.assertIsNone(result["estimated_win_probability"])
+
+    def test_touch_requires_barrier_and_never_claims_probability(self):
+        rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
+        result = analyze_digital_contract("TEST", rows, [], "ONETOUCH", 5)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertIn("barrier", result["model_note"].lower())
+        self.assertIsNone(result["estimated_win_probability"])
+
+    def test_range_contract_requires_two_distinct_barriers(self):
+        rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
+        result = analyze_digital_contract("TEST", rows, [], "RANGE", 5, barrier=99, barrier2=105)
+        self.assertTrue(result["inside_range"])
+        self.assertEqual(result["signal"], "NO TRADE")
+
+    def test_digit_engine_requires_sufficient_ticks(self):
+        rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
+        ticks = [{"quote": "100.01"}] * 20
+        result = analyze_digital_contract("TEST", rows, ticks, "DIGITOVER", 5, digit=5)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertIn("100 recent ticks", result["model_note"])
+
+    def test_invalid_digital_contract_is_rejected(self):
+        rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
+        with self.assertRaisesRegex(ValueError, "Unsupported Digital"):
+            analyze_digital_contract("TEST", rows, [], "NOT_A_CONTRACT")
 
 
 if __name__ == "__main__":
