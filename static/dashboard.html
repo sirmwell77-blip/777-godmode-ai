@@ -21,7 +21,7 @@
 <section class="panel" id="market-scanner"><p class="eyebrow">LIVE MARKET DATA · PUBLIC DERIV FEED</p><h2>Market scanner</h2><p>Live spot quotes are streamed directly from Deriv's public market-data WebSocket. No trading permission or account token is used for this feed.</p>
 <div class="scanner-controls"><label for="market-symbol">Market</label><select id="market-symbol" disabled><option>Loading available markets…</option></select><button id="scanner-connect" class="button secondary" type="button">Reconnect feed</button></div>
 <div class="quote-card"><div><small>SELECTED MARKET</small><h3 id="quote-name">Waiting for market list…</h3></div><div><small>LIVE QUOTE</small><strong id="quote-price">—</strong></div></div>
-<p id="scanner-status" class="scanner-status" role="status" aria-live="polite">Connecting to Deriv public feed…</p><p id="quote-time" class="muted">No quote received yet.</p><div class="research-controls"><p id="candle-count" class="muted">Research history: collecting one-second candles…</p><button id="analyze-market" class="button" type="button" disabled>Analyse market</button></div><div id="research-result" class="research-result" aria-live="polite"><p class="notice">The research engine needs at least 35 completed one-second candles. Its evidence score is not a win probability.</p></div><p class="notice">A live quote is market data, not a prediction or trade recommendation. Research output is educational analysis, not an entry instruction.</p>
+<p id="scanner-status" class="scanner-status" role="status" aria-live="polite">Connecting to Deriv public feed…</p><p id="quote-time" class="muted">No quote received yet.</p><div class="research-controls"><p id="candle-count" class="muted">Research history: collecting one-second candles…</p><button id="analyze-market" class="button" type="button" disabled>Analyse market</button> <button id="backtest-market" class="button secondary" type="button" disabled>Run historical backtest</button></div><div id="backtest-result" class="research-result" aria-live="polite"><p class="muted">Collect at least 80 candles to run a chronological holdout test.</p></div><div id="research-result" class="research-result" aria-live="polite"><p class="notice">The research engine needs at least 35 completed one-second candles. Its evidence score is not a win probability.</p></div><p class="notice">A live quote is market data, not a prediction or trade recommendation. Research output is educational analysis, not an entry instruction.</p>
 </section>
 <section class="grid stats"><article class="panel"><small>LEARNING</small><h2>Trade journal</h2><p>Record paper trades and review outcomes, execution quality and risk.</p><a class="button secondary" href="/api/trades" target="_blank" rel="noopener">View journal data</a></article><article class="panel"><small>RISK SIMULATION</small><h2>Recovery research</h2><p>Hybrid Martingale is simulation only. Progression can magnify losses and cannot guarantee recovery.</p></article></section>
 <section class="panel"><h2>System status</h2><p id="status">Checking service…</p><p class="notice">This workspace is paper-only. It does not place live trades, promise returns, or claim a verified win rate. Live execution remains disabled.</p></section><footer>777 GODMODE AI · Independent trading research and record keeping · No profit guarantees</footer></main>
@@ -169,7 +169,26 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  function updateResearchCount(){
    document.getElementById('candle-count').textContent='Research history: '+candles.length+' completed one-second candles (minimum 35).';
    document.getElementById('analyze-market').disabled=(candles.length<35&&document.getElementById('product-type').value!=='cfd')||analysisPending;
+   document.getElementById('backtest-market').disabled=candles.length<80||analysisPending;
  }
+ document.getElementById('backtest-market').addEventListener('click',async()=>{
+   const out=document.getElementById('backtest-result');
+   const snapshot=candles.slice(-500), product=document.getElementById('product-type').value, symbol=selected;
+   if(product==='cfd'){out.textContent='CFD backtesting requires MT5 historical data and is not available yet.';return}
+   if(!feedLive||!lastTickAt||Date.now()-lastTickAt>10000){out.textContent='Backtest blocked: reconnect and collect fresh market data first.';return}
+   if(snapshot.length<80){out.textContent='At least 80 completed candles are required. Current sample: '+snapshot.length+'.';return}
+   out.textContent='Running chronological holdout test…';
+   try{
+     const response=await fetch('/api/research/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol,candles:snapshot,product,horizon:5})});
+     const data=await response.json();
+     if(!response.ok)throw new Error(data.detail||'Backtest failed.');
+     const title=document.createElement('h3');title.textContent=data.status;
+     const stats=document.createElement('p');stats.textContent='Directional proxy win rate: '+(data.directional_win_rate_percent===null?'Not available':data.directional_win_rate_percent+'%')+' · Wins '+data.wins+' · Losses '+data.losses+' · Pushes '+data.pushes;
+     const sample=document.createElement('p');sample.textContent='Product: '+data.product.toUpperCase()+' · Market: '+data.symbol+' · Signals tested: '+data.signals_tested+' · Holdout candles: '+data.out_of_sample_candles+' · Horizon: '+data.horizon_candles+' candles';
+     const note=document.createElement('p');note.className='notice';note.textContent=data.interpretation+' This is not an options contract win rate or profitability estimate.';
+     out.replaceChildren(title,stats,sample,note);
+   }catch(error){out.textContent=error.message}
+ });
  function collectCandle(epoch, quote){
    if(!Number.isFinite(epoch)||!Number.isFinite(quote)||quote<=0)return;
    const second=Math.floor(epoch);
