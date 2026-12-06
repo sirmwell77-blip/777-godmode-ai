@@ -8,7 +8,7 @@
  <h3>Live contract pricing (proposal only)</h3>
  <div class="quote-fields">
   <label>Stake <input id="proposal-amount" type="number" min="0.35" max="1000" step="0.01" value="1"></label>
-  <label>Account currency <input id="proposal-currency" type="text" maxlength="10" value="USD"></label>
+  <label>Account currency <select id="proposal-currency" disabled><option value="">Connect Deriv to load currency</option></select></label>
   <label>Duration <input id="proposal-duration" type="number" min="1" max="365" step="1" value="5"></label>
   <label>Duration unit <select id="proposal-unit"><option value="m">Minutes</option><option value="s">Seconds</option><option value="t">Ticks</option><option value="h">Hours</option><option value="d">Days</option></select></label>
   <label id="multiplier-field" hidden>Multiplier <input id="proposal-multiplier" type="number" min="1" max="1000" value="10"></label>
@@ -66,7 +66,7 @@
   const contract=style.value;
   if(product.value==='cfd'){output.textContent='CFD quotes are not available through this Options proposal feed. MT5 integration is required.';return}
   if(!symbol){output.textContent='Select a market first.';return}
-  if(!Number.isFinite(amount)||amount<=0||!Number.isInteger(duration)||duration<1||!/^[A-Z0-9]{2,10}$/.test(currency)){output.textContent='Check stake, duration and account currency.';return}
+  if(!Number.isFinite(amount)||amount<=0||!Number.isInteger(duration)||duration<1||!/^[A-Z0-9]{2,20}$/.test(currency)){output.textContent='Check stake, duration and linked account currency.';return}
   const request={proposal:1,amount,basis:'stake',contract_type:contract,currency,duration,duration_unit:unit,underlying_symbol:symbol,req_id:777};
   if(product.value==='multiplier')request.multiplier=Number(document.getElementById('proposal-multiplier').value);
   if(product.value==='accumulator')request.growth_rate=Number(document.getElementById('proposal-growth').value);
@@ -202,4 +202,20 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  button.addEventListener('click',connect);
  connect();
 })();
-</script></body></html>
+</script><script>
+(async()=>{
+ const el=document.getElementById('proposal-currency');
+ try{
+  const response=await fetch('/api/deriv/account',{credentials:'same-origin'});
+  const data=await response.json();
+  el.replaceChildren();
+  const option=document.createElement('option');
+  option.value=response.ok&&data.currency?data.currency:'';
+  option.textContent=response.ok&&data.currency?data.currency+' · linked Deriv account':(data.detail||'Connect Deriv to load currency');
+  el.appendChild(option);el.disabled=!response.ok||!data.currency;
+ }catch(e){
+  el.replaceChildren();const option=document.createElement('option');option.value='';option.textContent='Could not load account currency';el.appendChild(option);el.disabled=true;
+ }
+})();
+</script>
+</body></html>
