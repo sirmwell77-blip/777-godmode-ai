@@ -93,7 +93,7 @@ def health():
 @app.post("/register")
 def register(email: str=Form(...), password: str=Form(...)):
     email=email.strip().lower()
-    if not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+", email):
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         raise HTTPException(400, "Enter a valid email address.")
     if len(password)<12 or len(password)>128:
         raise HTTPException(400, "Use a password between 12 and 128 characters.")
