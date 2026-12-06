@@ -73,7 +73,7 @@ class ResearchEngineTests(unittest.TestCase):
         self.assertEqual(result["training_candles"], 84)
         self.assertGreater(result["out_of_sample_candles"], 0)
         self.assertIn(result["status"], {"INSUFFICIENT SIGNALS", "DIRECTIONAL PROXY ONLY"})
-        self.assertIn("NOT an actual", result["interpretation"])
+        self.assertIn("does NOT measure actual contract profitability", result["interpretation"])
 
     def test_backtest_rejects_small_sample(self):
         with self.assertRaisesRegex(ValueError, "At least 80"):
