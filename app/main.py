@@ -296,7 +296,7 @@ def close_trade(request: Request, trade_id:int, payload:dict):
 def research_analyze(request: Request, payload: dict):
     require_user(request)
     try:
-        result = analyze_candles(payload.get("symbol", ""), payload.get("candles"))
+        result = analyze_candles(payload.get("symbol", ""), payload.get("candles"), payload.get("product", "digital"))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     return result
