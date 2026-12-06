@@ -78,9 +78,17 @@
    ws=new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
    timer=setTimeout(()=>{finish();output.textContent='Deriv quote timed out. Try again.'},12000);
    ws.onerror=()=>{finish();output.textContent='Could not connect to Deriv proposal feed.'};
-   ws.onopen=()=>ws.send(JSON.stringify(request));
+   ws.onopen=()=>ws.send(JSON.stringify({contracts_for:symbol,req_id:778}));
    ws.onmessage=(event)=>{
     const data=JSON.parse(event.data);
+    if(data.req_id===778){
+     if(data.error){finish();output.textContent=(data.error.code||'Deriv error')+': '+data.error.message;return}
+     const available=data.contracts_for&&data.contracts_for.available;
+     if(!Array.isArray(available)){finish();output.textContent='Deriv did not return contract availability for this market. Quote stopped safely.';return}
+     const supported=available.some(item=>item.contract_type===contract);
+     if(!supported){finish();output.textContent='This contract is not currently listed as available for '+symbol+'. Choose another market or product.';return}
+     ws.send(JSON.stringify(request));return;
+    }
     if(data.req_id!==777)return;
     if(data.error){finish();output.textContent=(data.error.code||'Deriv error')+': '+data.error.message;return}
     if(data.msg_type!=='proposal'||!data.proposal)return;
