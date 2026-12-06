@@ -166,3 +166,90 @@ def analyze_candles(symbol: str, raw_candles: Any, product: str = "digital") -> 
             "A signal is research only and does not place an order.",
         ],
     }
+
+
+def backtest_directional_proxy(symbol: str, raw_candles: Any, product: str,
+                               horizon: int = 5) -> dict[str, Any]:
+    """Walk-forward directional proxy test; not an actual options payoff backtest."""
+    if product not in {"digital", "accumulator", "multiplier", "vanilla", "turbo"}:
+        raise ValueError("Backtesting is available only for the five Options research products.")
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 30:
+        raise ValueError("Horizon must be a whole number from 1 to 30 candles.")
+    if not isinstance(raw_candles, list) or len(raw_candles) < 80:
+        raise ValueError("At least 80 candles are required for a holdout backtest.")
+    if len(raw_candles) > 500:
+        raise ValueError("A maximum of 500 candles can be backtested.")
+
+    # Reuse strict OHLC and chronology validation without leaking future candles.
+    validated = _validated_candles(symbol, raw_candles)
+    total = len(validated)
+    split = max(60, int(total * 0.70))
+    if split + horizon >= total:
+        raise ValueError("Not enough out-of-sample candles for this horizon.")
+
+    outcomes = []
+    for index in range(split, total - horizon):
+        history = validated[max(0, index - 120):index]
+        if len(history) < 35:
+            continue
+        analysis = analyze_candles(symbol, history, product)
+        signal = analysis["signal"]
+        if signal not in {"UP", "DOWN"}:
+            continue
+        entry = validated[index]["close"]
+        exit_price = validated[index + horizon]["close"]
+        if exit_price == entry:
+            outcome = "PUSH"
+        elif (exit_price > entry and signal == "UP") or (exit_price < entry and signal == "DOWN"):
+            outcome = "WIN"
+        else:
+            outcome = "LOSS"
+        outcomes.append({"signal": signal, "outcome": outcome})
+
+    wins = sum(1 for row in outcomes if row["outcome"] == "WIN")
+    losses = sum(1 for row in outcomes if row["outcome"] == "LOSS")
+    pushes = sum(1 for row in outcomes if row["outcome"] == "PUSH")
+    decided = wins + losses
+    return {
+        "symbol": symbol, "product": product, "method": "chronological walk-forward holdout",
+        "training_candles": split, "out_of_sample_candles": total - split,
+        "horizon_candles": horizon, "signals_tested": len(outcomes),
+        "wins": wins, "losses": losses, "pushes": pushes,
+        "directional_win_rate_percent": round(100 * wins / decided, 2) if decided else None,
+        "status": "INSUFFICIENT SIGNALS" if decided < 20 else "DIRECTIONAL PROXY ONLY",
+        "minimum_sample_for_display": 20,
+        "interpretation": (
+            "This measures whether the predicted direction matched the future close. "
+            "It does NOT measure actual contract profitability, payout, premium, spread, "
+            "barrier, volatility decay, or broker execution. Product-specific win rates "
+            "must not be inferred from this directional proxy."
+        ),
+        "mode": "research_only",
+    }
+
+
+def _validated_candles(symbol: str, raw_candles: Any) -> list[dict[str, float]]:
+    """Validate candle data once for the backtest and return normalized OHLC."""
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
+        raise ValueError("A valid market symbol is required.")
+    if not isinstance(raw_candles, list):
+        raise ValueError("Candles must be a list.")
+    candles = []
+    previous_epoch = -math.inf
+    for index, raw in enumerate(raw_candles):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Candle {index + 1} must be an object.")
+        try:
+            epoch = float(raw["epoch"])
+            o, h, low, close = (float(raw[k]) for k in ("open", "high", "low", "close"))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"Candle {index + 1} has missing or invalid OHLC values.")
+        if not all(math.isfinite(x) for x in (epoch, o, h, low, close)):
+            raise ValueError(f"Candle {index + 1} contains a non-finite value.")
+        if epoch <= previous_epoch:
+            raise ValueError("Candles must be ordered by strictly increasing epoch.")
+        if min(o, h, low, close) <= 0 or h < max(o, close, low) or low > min(o, close, h):
+            raise ValueError(f"Candle {index + 1} has an invalid OHLC range.")
+        candles.append({"epoch": epoch, "open": o, "high": h, "low": low, "close": close})
+        previous_epoch = epoch
+    return candles
