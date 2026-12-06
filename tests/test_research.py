@@ -1,6 +1,6 @@
 import unittest
 
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract
 
 
 def candles_from_closes(closes):
@@ -123,6 +123,41 @@ class ResearchEngineTests(unittest.TestCase):
         rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
         with self.assertRaisesRegex(ValueError, "Unsupported Digital"):
             analyze_digital_contract("TEST", rows, [], "NOT_A_CONTRACT")
+
+
+    def test_digital_tick_backtest_reports_contract_specific_historical_rate(self):
+        ticks = [{"epoch": i, "quote": "100.01"} for i in range(201)]
+        result = backtest_digital_contract("TEST", ticks, "DIGITODD", 1, pip_size=2)
+        self.assertEqual(result["status"], "HISTORICAL BASE RATE ONLY")
+        self.assertEqual(result["wins"], 200)
+        self.assertEqual(result["losses"], 0)
+        self.assertEqual(result["historical_win_rate_percent"], 100.0)
+        self.assertEqual(result["minimum_sample_for_rate"], 100)
+        self.assertIn("not a prediction", " ".join(result["limitations"]).lower())
+
+    def test_digital_tick_backtest_hides_rate_for_small_sample(self):
+        ticks = [{"epoch": i, "quote": "100.01"} for i in range(30)]
+        result = backtest_digital_contract("TEST", ticks, "DIGITODD", 1, pip_size=2)
+        self.assertEqual(result["status"], "INSUFFICIENT SAMPLE — RATE HIDDEN")
+        self.assertIsNone(result["historical_win_rate_percent"])
+
+    def test_digital_tick_backtest_requires_barrier(self):
+        ticks = [{"epoch": i, "quote": "100.01"} for i in range(201)]
+        with self.assertRaisesRegex(ValueError, "price barrier"):
+            backtest_digital_contract("TEST", ticks, "CALL", 1)
+
+    def test_digital_tick_backtest_rejects_out_of_order_ticks(self):
+        ticks = [{"epoch": i, "quote": "100.01"} for i in range(201)]
+        ticks[10]["epoch"] = 2
+        with self.assertRaisesRegex(ValueError, "non-decreasing"):
+            backtest_digital_contract("TEST", ticks, "DIGITODD", 1, pip_size=2)
+
+    def test_rise_fall_reports_directional_base_rates_not_win_rate(self):
+        ticks = [{"epoch": i, "quote": str(100 + i)} for i in range(201)]
+        result = backtest_digital_contract("TEST", ticks, "UPORDOWN", 1)
+        self.assertEqual(result["status"], "DIRECTIONAL BASE-RATE ONLY")
+        self.assertEqual(result["up_move_frequency_percent"], 100.0)
+        self.assertIsNone(result["historical_win_rate_percent"])
 
 
 if __name__ == "__main__":
