@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Workspace · 777 GODMODE AI</title><link rel="stylesheet" href="/static/style.css"><style>.workspace-tabs{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 24px}.workspace-tab{background:#263653;color:#eef2ff;border:1px solid #435477;border-radius:9px;padding:13px 18px;font-weight:800}.workspace-tab.active{background:#e7bc54;color:#17130a;border-color:#e7bc54}.mt5-status-card,.mt5-placeholder{background:#0b1222;border:1px solid #34415f;border-radius:12px;padding:18px;margin:18px 0}.mt5-status-card strong{color:#f4c95d}.mt5-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}.mt5-controls label{display:flex;flex-direction:column;gap:8px;color:#aab6d4;font-weight:700}.mt5-controls select{padding:13px;background:#0b1222;border:1px solid #34415f;border-radius:8px;color:#eef2ff} [hidden]{display:none!important}</style></head><body>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Workspace · 777 GODMODE AI</title><link rel="stylesheet" href="/static/style.css"><style>.workspace-tabs{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 24px}.workspace-tab{background:#263653;color:#eef2ff;border:1px solid #435477;border-radius:9px;padding:13px 18px;font-weight:800}.workspace-tab.active{background:#e7bc54;color:#17130a;border-color:#e7bc54}.mt5-status-card,.mt5-placeholder{background:#0b1222;border:1px solid #34415f;border-radius:12px;padding:18px;margin:18px 0}.mt5-status-card strong{color:#f4c95d}.mt5-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}.mt5-controls label{display:flex;flex-direction:column;gap:8px;color:#aab6d4;font-weight:700}.mt5-controls select{padding:13px;background:#0b1222;border:1px solid #34415f;border-radius:8px;color:#eef2ff} [hidden]{display:none!important}.contract-quick-switch{margin:12px 0;padding:12px;border:1px solid #475569;border-radius:12px}.contract-quick-switch strong{display:block;font-size:.78rem;letter-spacing:.08em;margin-bottom:9px}.contract-quick-buttons{display:flex;flex-wrap:wrap;gap:7px}.contract-quick-buttons button{border:1px solid #64748b;border-radius:999px;padding:8px 12px;background:transparent;color:inherit;font-weight:600;cursor:pointer}.contract-quick-buttons button.active{background:#dbeafe;color:#0f172a;border-color:#60a5fa}.contract-quick-buttons button:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
+</style></head><body>
 <header><a class="brand" href="/dashboard" style="text-decoration:none;color:inherit"><span class="mark">777</span><div><b>GODMODE AI</b><small>DERIV OPTIONS INTELLIGENCE</small></div></a><div class="header-right"><span class="badge">PAPER MODE · LIVE ORDERS OFF</span><form method="post" action="/logout" class="logout-form"><button class="secondary">Sign out</button></form></div></header>
 <main><nav class="workspace-tabs" aria-label="Trading intelligence workspaces"><button type="button" class="workspace-tab active" data-workspace="options">OPTIONS INTELLIGENCE</button><button type="button" class="workspace-tab" data-workspace="mt5">MT5 INTELLIGENCE</button></nav><section class="hero"><p class="eyebrow">PRIVATE TRADING WORKSPACE</p><h1>Welcome back.<br><em>Trade with evidence.</em></h1><p id="account">Loading your account…</p></section>
 <section class="panel"><div class="row"><div><p class="eyebrow">DERIV ACCOUNT</p><h2>Connect your Deriv account</h2><p>Connect securely through Deriv authorization. Your Deriv password is never requested by this platform.</p><p id="deriv-status">Checking connection…</p></div><div class="actions"><a class="button" href="/deriv/connect">Connect existing account</a><a class="button secondary" href="/deriv/connect?signup=1">New Deriv registration</a></div></div></section>
-<div id="options-workspace"><section class="panel" id="product-selector"><p class="eyebrow">MULTI-PRODUCT WORKSPACE</p><h2>Choose your trading product</h2><p>Select the Deriv product you want the research workspace to focus on. Your choice is saved on this device.</p><div class="product-controls"><label for="product-type">Trading product</label><select id="product-type"><option value="digital">Digital Options</option><option value="accumulator">Accumulator Options</option><option value="multiplier">Multipliers</option><option value="vanilla">Vanilla Options</option><option value="turbo">Turbo Options</option><option value="cfd">CFDs (MT5)</option></select><label for="contract-style">Contract / direction</label><select id="contract-style"></select></div><p id="product-description" class="notice" aria-live="polite"></p>
+<div id="options-workspace"><section class="panel" id="product-selector"><p class="eyebrow">MULTI-PRODUCT WORKSPACE</p><h2>Choose your trading product</h2><p>Select the Deriv product you want the research workspace to focus on. Your choice is saved on this device.</p><div class="product-controls"><label for="product-type">Trading product</label><select id="product-type"><option value="digital">Digital Options</option><option value="accumulator">Accumulator Options</option><option value="multiplier">Multipliers</option><option value="vanilla">Vanilla Options</option><option value="turbo">Turbo Options</option><option value="cfd">CFDs (MT5)</option></select><label for="contract-style">Contract / direction</label><select id="contract-style"></select></div><div id="contract-quick-switch" class="contract-quick-switch" aria-label="Quick contract switch" hidden><strong>QUICK CONTRACT SWITCH</strong><div id="contract-quick-buttons" class="contract-quick-buttons"></div><p class="muted">Tap a contract to switch instantly. This changes the research/quote selection only; it does not place a trade.</p></div><p id="product-description" class="notice" aria-live="polite"></p>
 <div class="quote-builder">
  <h3>Live contract pricing (proposal only)</h3>
  <div class="quote-fields">
@@ -78,6 +79,32 @@
   input.setAttribute('aria-required',required?'true':'false');
  }
  style.addEventListener('change',()=>{syncDigitField();syncQuoteBarrierFields()});
+ const quickWrap=document.getElementById('contract-quick-switch');
+ const quickButtons=document.getElementById('contract-quick-buttons');
+ function renderQuickContracts(){
+  const isDigital=product.value==='digital';
+  quickWrap.hidden=!isDigital;
+  quickButtons.replaceChildren();
+  if(!isDigital)return;
+  catalog.digital.styles.forEach(([value,label])=>{
+   const btn=document.createElement('button');btn.type='button';btn.textContent=label;
+   btn.className=value===style.value?'active':'';
+   btn.setAttribute('aria-pressed',value===style.value?'true':'false');
+   btn.addEventListener('click',()=>{
+    style.value=value;
+    style.dispatchEvent(new Event('change',{bubbles:true}));
+    try{localStorage.setItem('777_contract_style',value)}catch(e){}
+    renderQuickContracts();
+    const selectedName=catalog.digital.styles.find(item=>item[0]===value)?.[1]||label;
+    const status=document.getElementById('auto-scan-status');
+    if(status)status.textContent='Selected contract: '+selectedName+'. Automatic scanner continues to compare all contract types.';
+   });
+   quickButtons.appendChild(btn);
+  });
+ }
+ style.addEventListener('change',()=>{renderQuickContracts();try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
+ product.addEventListener('change',renderQuickContracts);
+ renderQuickContracts();
  const productRender=render;
  render=function(){productRender();syncFields()};
  render();
