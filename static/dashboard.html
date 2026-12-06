@@ -114,19 +114,20 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
 (()=>{
  const endpoint='wss://api.derivws.com/trading/v1/options/ws/public';
  const select=document.getElementById('market-symbol'), status=document.getElementById('scanner-status'), price=document.getElementById('quote-price'), name=document.getElementById('quote-name'), stamp=document.getElementById('quote-time'), button=document.getElementById('scanner-connect');
- let socket=null, markets=[], reconnectTimer=null, selected='', candles=[], activeCandle=null, tickSubscriptionId=null, marketGeneration=0, analysisPending=false;
+ let socket=null, markets=[], reconnectTimer=null, selected='', candles=[], activeCandle=null, tickSubscriptionId=null, marketGeneration=0, analysisPending=false, lastTickAt=0, feedLive=false;
  function setStatus(s){status.textContent=s}
+ function markResearchStale(reason){const panel=document.getElementById('research-result');if(panel.dataset.hasSignal==='1'){const warning=document.createElement('p');warning.className='notice';warning.textContent='STALE SIGNAL — '+reason+' This is the last completed analysis, not a live prediction. Reconnect and collect fresh candles before relying on another analysis.';panel.prepend(warning)}}
  function connect(){
-   marketGeneration++; analysisPending=false; tickSubscriptionId=null;
-   document.getElementById('research-result').textContent='Waiting for market feed…';
+   marketGeneration++; analysisPending=false; tickSubscriptionId=null;feedLive=false;lastTickAt=0;
+   document.getElementById('research-result').dataset.hasSignal='0';document.getElementById('research-result').textContent='Waiting for market feed…';
    clearTimeout(reconnectTimer);
    if(socket){try{socket.onclose=null;socket.close()}catch(e){}}
    price.textContent='—';stamp.textContent='Waiting for a fresh quote…';candles=[];activeCandle=null;updateResearchCount();setStatus('Connecting to Deriv public market feed…');
    socket=new WebSocket(endpoint);
-   socket.onopen=()=>{setStatus('Connected · requesting available markets…');socket.send(JSON.stringify({active_symbols:'brief',req_id:1}))};
+   socket.onopen=()=>{feedLive=true;setStatus('Connected · requesting available markets…');socket.send(JSON.stringify({active_symbols:'brief',req_id:1}))};
    socket.onmessage=(event)=>{
      let msg;try{msg=JSON.parse(event.data)}catch(e){return}
-     if(msg.error){setStatus('Feed response: '+msg.error.message);return}
+     if(msg.error){feedLive=false;markResearchStale('Deriv returned an error.');setStatus('Feed response: '+msg.error.message);return}
      if(msg.msg_type==='active_symbols' && Array.isArray(msg.active_symbols)){
        markets=msg.active_symbols.map(x=>({
          ...x,
@@ -144,6 +145,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      if(msg.msg_type==='tick' && msg.tick){
        const t=msg.tick;
        if(t.symbol!==selected)return;
+       feedLive=true;lastTickAt=Date.now();
        const m=markets.find(x=>x.symbol===t.symbol);
        if(msg.subscription&&msg.subscription.id)tickSubscriptionId=msg.subscription.id;
        name.textContent=(m&&m.display_name)||t.symbol||selected;
@@ -153,15 +155,15 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        setStatus('Live · receiving Deriv ticks');
      }
    };
-   socket.onerror=()=>setStatus('Could not connect to Deriv feed. Check network access and reconnect.');
-   socket.onclose=()=>{setStatus('Feed disconnected. Tap Reconnect feed to try again.');};
+   socket.onerror=()=>{feedLive=false;markResearchStale('The market-data connection failed.');setStatus('Could not connect to Deriv feed. Check network access and reconnect.')};
+   socket.onclose=()=>{feedLive=false;markResearchStale('The market-data feed disconnected.');setStatus('Feed disconnected. Tap Reconnect feed to try again.')};
  }
  function subscribe(symbol){
    if(!socket||socket.readyState!==WebSocket.OPEN)return;
    if(symbol===selected && candles.length && activeCandle)return;
    if(tickSubscriptionId){socket.send(JSON.stringify({forget:tickSubscriptionId}));tickSubscriptionId=null;}
    marketGeneration++;analysisPending=false;
-   selected=symbol;candles=[];activeCandle=null;updateResearchCount();document.getElementById('research-result').textContent='Collecting fresh candles for '+symbol+'…';const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
+   selected=symbol;candles=[];activeCandle=null;lastTickAt=0;feedLive=true;updateResearchCount();const panel=document.getElementById('research-result');panel.dataset.hasSignal='0';panel.textContent='Collecting fresh candles for '+symbol+'…';const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
    socket.send(JSON.stringify({ticks:symbol,subscribe:1,req_id:2}));
  }
  function updateResearchCount(){
@@ -185,6 +187,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  document.getElementById('analyze-market').addEventListener('click',async()=>{
    const result=document.getElementById('research-result');
    const requestGeneration=marketGeneration, requestSymbol=selected, snapshot=candles.slice(-120), selectedProduct=document.getElementById('product-type').value;
+   if(!feedLive||!lastTickAt||Date.now()-lastTickAt>10000){result.textContent='NO FRESH SIGNAL — the market feed is disconnected or stale. Reconnect and wait for fresh ticks.';return}
    if(snapshot.length<35&&selectedProduct!=='cfd')return;
    analysisPending=true;updateResearchCount();
    result.textContent='Analysing '+snapshot.length+' candles for '+requestSymbol+'…';
@@ -204,13 +207,14 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      const regime=document.createElement('p');if(data.indicators)regime.textContent='Volatility: '+data.volatility_regime+' · RSI(14): '+data.indicators.rsi_14+' · EMA12: '+data.indicators.ema_12+' · EMA26: '+data.indicators.ema_26;
      const list=document.createElement('ul');(data.evidence||[]).forEach(item=>{const li=document.createElement('li');li.textContent=item;list.appendChild(li)});
      const note=document.createElement('p');note.className='notice';note.textContent=(data.reason||'Research only. Estimated win probability is intentionally withheld until validated. This signal does not place an order.');
-     result.replaceChildren(title,confidence,winrate,meta,regime,list,note);
+     result.replaceChildren(title,confidence,winrate,meta,regime,list,note);result.dataset.hasSignal='1';
    }catch(error){if(requestGeneration===marketGeneration)result.textContent=error.message}
    finally{if(requestGeneration===marketGeneration){analysisPending=false;updateResearchCount()}}
  });
  select.addEventListener('change',()=>subscribe(select.value));
  button.addEventListener('click',connect);
  connect();
+ setInterval(()=>{if(feedLive&&lastTickAt&&Date.now()-lastTickAt>10000){feedLive=false;markResearchStale('No market tick has arrived for more than 10 seconds.');setStatus('STALE FEED · no tick received for 10 seconds. Reconnect to refresh.')}},2000);
 })();
 </script><script>
 (async()=>{
