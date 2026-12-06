@@ -27,11 +27,15 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      let msg;try{msg=JSON.parse(event.data)}catch(e){return}
      if(msg.error){setStatus('Feed response: '+msg.error.message);return}
      if(msg.msg_type==='active_symbols' && Array.isArray(msg.active_symbols)){
-       markets=msg.active_symbols.filter(x=>x&&x.symbol);
+       markets=msg.active_symbols.map(x=>({
+         ...x,
+         symbol:x.underlying_symbol||x.symbol,
+         display_name:x.underlying_symbol_name||x.display_name||x.underlying_symbol||x.symbol
+       })).filter(x=>x&&x.symbol);
        select.innerHTML='';
        markets.forEach(m=>{const o=document.createElement('option');o.value=m.symbol;o.textContent=(m.display_name||m.symbol)+' ('+m.symbol+')';select.appendChild(o)});
        select.disabled=!markets.length;
-       if(!markets.length){setStatus('Connected, but Deriv returned no active markets.');return}
+       if(!markets.length){setStatus('Deriv replied with an empty active-market list.');return}
        const preferred=markets.find(m=>m.symbol==='1HZ100V')||markets[0];
        select.value=preferred.symbol;subscribe(preferred.symbol);
      }
