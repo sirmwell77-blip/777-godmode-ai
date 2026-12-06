@@ -15,9 +15,11 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
 (()=>{
  const endpoint='wss://api.derivws.com/trading/v1/options/ws/public';
  const select=document.getElementById('market-symbol'), status=document.getElementById('scanner-status'), price=document.getElementById('quote-price'), name=document.getElementById('quote-name'), stamp=document.getElementById('quote-time'), button=document.getElementById('scanner-connect');
- let socket=null, markets=[], reconnectTimer=null, selected='', candles=[], activeCandle=null;
+ let socket=null, markets=[], reconnectTimer=null, selected='', candles=[], activeCandle=null, tickSubscriptionId=null, marketGeneration=0, analysisPending=false;
  function setStatus(s){status.textContent=s}
  function connect(){
+   marketGeneration++; analysisPending=false; tickSubscriptionId=null;
+   document.getElementById('research-result').textContent='Waiting for market feed…';
    clearTimeout(reconnectTimer);
    if(socket){try{socket.onclose=null;socket.close()}catch(e){}}
    price.textContent='—';stamp.textContent='Waiting for a fresh quote…';candles=[];activeCandle=null;updateResearchCount();setStatus('Connecting to Deriv public market feed…');
@@ -36,11 +38,15 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        markets.forEach(m=>{const o=document.createElement('option');o.value=m.symbol;o.textContent=(m.display_name||m.symbol)+' ('+m.symbol+')';select.appendChild(o)});
        select.disabled=!markets.length;
        if(!markets.length){setStatus('Deriv replied with an empty active-market list.');return}
-       const preferred=markets.find(m=>m.symbol==='1HZ100V')||markets[0];
+       const preserved=markets.find(m=>m.symbol===selected);
+       const preferred=preserved||markets.find(m=>m.symbol==='1HZ100V')||markets[0];
        select.value=preferred.symbol;subscribe(preferred.symbol);
      }
      if(msg.msg_type==='tick' && msg.tick){
-       const t=msg.tick, m=markets.find(x=>x.symbol===t.symbol);
+       const t=msg.tick;
+       if(t.symbol!==selected)return;
+       const m=markets.find(x=>x.symbol===t.symbol);
+       if(msg.subscription&&msg.subscription.id)tickSubscriptionId=msg.subscription.id;
        name.textContent=(m&&m.display_name)||t.symbol||selected;
        price.textContent=Number(t.quote).toLocaleString(undefined,{maximumFractionDigits:8});
        stamp.textContent='Last tick: '+new Date(Number(t.epoch)*1000).toLocaleString();
@@ -53,12 +59,15 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  }
  function subscribe(symbol){
    if(!socket||socket.readyState!==WebSocket.OPEN)return;
+   if(symbol===selected && candles.length && activeCandle)return;
+   if(tickSubscriptionId){socket.send(JSON.stringify({forget:tickSubscriptionId}));tickSubscriptionId=null;}
+   marketGeneration++;analysisPending=false;
    selected=symbol;candles=[];activeCandle=null;updateResearchCount();document.getElementById('research-result').textContent='Collecting fresh candles for '+symbol+'…';const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
    socket.send(JSON.stringify({ticks:symbol,subscribe:1,req_id:2}));
  }
  function updateResearchCount(){
    document.getElementById('candle-count').textContent='Research history: '+candles.length+' completed one-second candles (minimum 35).';
-   document.getElementById('analyze-market').disabled=candles.length<35;
+   document.getElementById('analyze-market').disabled=candles.length<35||analysisPending;
  }
  function collectCandle(epoch, quote){
    if(!Number.isFinite(epoch)||!Number.isFinite(quote)||quote<=0)return;
@@ -76,17 +85,27 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
  }
  document.getElementById('analyze-market').addEventListener('click',async()=>{
    const result=document.getElementById('research-result');
-   result.textContent='Analysing recent market candles…';
+   const requestGeneration=marketGeneration, requestSymbol=selected, snapshot=candles.slice(-120);
+   if(snapshot.length<35)return;
+   analysisPending=true;updateResearchCount();
+   result.textContent='Analysing '+snapshot.length+' candles for '+requestSymbol+'…';
    try{
-     const response=await fetch('/api/research/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:selected,candles:candles.slice(-120)})});
+     const response=await fetch('/api/research/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:requestSymbol,candles:snapshot})});
      const data=await response.json();
+     if(requestGeneration!==marketGeneration||requestSymbol!==selected)return;
      if(!response.ok)throw new Error(data.detail||'Research analysis failed.');
+     if(data.symbol!==requestSymbol||data.candles_analysed!==snapshot.length){
+       result.textContent='Mismatched analysis response discarded. Please collect fresh candles and retry.';
+       return;
+     }
      const title=document.createElement('h3');title.textContent=data.bias+' · Evidence '+data.evidence_score+'/3';
      const regime=document.createElement('p');regime.textContent='Volatility: '+data.volatility_regime+' · RSI(14): '+data.indicators.rsi_14+' · EMA12: '+data.indicators.ema_12+' · EMA26: '+data.indicators.ema_26;
      const list=document.createElement('ul');data.evidence.forEach(item=>{const li=document.createElement('li');li.textContent=item;list.appendChild(li)});
+     const meta=document.createElement('p');meta.className='muted';meta.textContent='Market: '+requestSymbol+' · Sample: '+snapshot.length+' candles · From '+new Date(snapshot[0].epoch*1000).toLocaleString()+' to '+new Date(snapshot[snapshot.length-1].epoch*1000).toLocaleString();
      const note=document.createElement('p');note.className='notice';note.textContent='Research evidence only — not a probability, trade instruction or guarantee. '+data.candles_analysed+' candles analysed.';
-     result.replaceChildren(title,regime,list,note);
-   }catch(error){result.textContent=error.message}
+     result.replaceChildren(title,meta,regime,list,note);
+   }catch(error){if(requestGeneration===marketGeneration)result.textContent=error.message}
+   finally{if(requestGeneration===marketGeneration){analysisPending=false;updateResearchCount()}}
  });
  select.addEventListener('change',()=>subscribe(select.value));
  button.addEventListener('click',connect);
