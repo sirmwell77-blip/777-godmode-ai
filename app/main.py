@@ -75,9 +75,20 @@ def require_user(request):
     if not user: raise HTTPException(401, "Sign in required")
     return user
 
-@app.get("/", response_class=HTMLResponse)
-def home():
-    return open(os.path.join(BASE_DIR, "static", "index.html"), encoding="utf-8").read()
+@app.get("/")
+def home(request: Request):
+    return RedirectResponse("/dashboard" if current_user(request) else "/login", status_code=303)
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    if current_user(request):
+        return RedirectResponse("/dashboard", status_code=303)
+    return open(os.path.join(BASE_DIR, "static", "login.html"), encoding="utf-8").read()
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard(request: Request):
+    require_user(request)
+    return open(os.path.join(BASE_DIR, "static", "dashboard.html"), encoding="utf-8").read()
 
 @app.get("/health")
 def health():
@@ -109,7 +120,7 @@ def register(email: str=Form(...), password: str=Form(...)):
     except Exception:
         logger.exception("Unexpected registration failure")
         raise HTTPException(500, "We could not create your account. Please try again later.")
-    return RedirectResponse("/?registered=1", status_code=303)
+    return RedirectResponse("/login?registered=1", status_code=303)
 
 @app.post("/login")
 def login(request: Request, email: str=Form(...), password: str=Form(...)):
@@ -117,7 +128,7 @@ def login(request: Request, email: str=Form(...), password: str=Form(...)):
         row=c.execute(text("SELECT id,password_hash FROM users WHERE email=:e"),{"e":email.strip().lower()}).first()
     if not row or not verify_password(password,row[1]): raise HTTPException(401,"Invalid email or password")
     request.session.clear(); request.session["uid"]=row[0]
-    return RedirectResponse("/",status_code=303)
+    return RedirectResponse("/dashboard",status_code=303)
 
 @app.post("/logout")
 def logout(request: Request):
@@ -177,7 +188,7 @@ async def deriv_callback(request: Request, code: Optional[str]=None, state: Opti
     with engine.begin() as c:
         c.execute(text("UPDATE users SET deriv_token_enc=:t,deriv_loginid=:l WHERE id=:u"),
                   {"t":encrypted,"l":loginid,"u":uid})
-    return RedirectResponse("/?connected=1",status_code=303)
+    return RedirectResponse("/dashboard?connected=1",status_code=303)
 
 @app.get("/api/me")
 def me(request: Request):
