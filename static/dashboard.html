@@ -97,11 +97,11 @@
    request.barrier=String(digit);
   } else if(singleBarrierContracts.has(contract)){
    const input=document.getElementById('proposal-barrier'), value=input.value.trim();
-   if(!/^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$/.test(value)){output.textContent='Enter a valid price barrier. For short-duration contracts, use a relative value such as +0.50 or -0.50.';input.focus();return}
+   if(!/^[+-]?(?:\d+(?:\\.\d*)?|\\.\d+)$/.test(value)){output.textContent='Enter a valid price barrier. For short-duration contracts, use a relative value such as +0.50 or -0.50.';input.focus();return}
    request.barrier=value;
   } else if(doubleBarrierContracts.has(contract)){
    const lowInput=document.getElementById('proposal-barrier-low'), highInput=document.getElementById('proposal-barrier-high');
-   const low=lowInput.value.trim(), high=highInput.value.trim(), pattern=/^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$/;
+   const low=lowInput.value.trim(), high=highInput.value.trim(), pattern=/^[+-]?(?:\d+(?:\\.\d*)?|\\.\d+)$/;
    if(!pattern.test(low)||!pattern.test(high)||Number(low)===Number(high)){output.textContent='Enter two different valid barriers for the range contract.';(!pattern.test(low)?lowInput:highInput).focus();return}
    request.barrier=low;request.barrier2=high;
   }
