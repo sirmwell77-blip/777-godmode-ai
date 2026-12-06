@@ -272,8 +272,9 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      const contractNames={UPORDOWN:'Rise / Fall',CALL:'Higher',PUT:'Lower',ONETOUCH:'Touch',NOTOUCH:'No Touch',DIGITMATCH:'Matches',DIGITDIFF:'Differs',DIGITOVER:'Over',DIGITUNDER:'Under',DIGITODD:'Odd',DIGITEVEN:'Even',RANGE:'Stays Between',EXPIRYRANGE:'Goes Outside'};
      const supportedDirectional=['UPORDOWN','CALL','PUT'].includes(chosenContract);
      const digitalUnsupported=data.product==='digital'&&!supportedDirectional;
-     const displaySignal=digitalUnsupported?'NO TRADE':data.signal;
-     const displayBias=digitalUnsupported?'CONTRACT MODEL NOT VALIDATED':data.bias;
+     const directionMismatch=data.product==='digital'&&((chosenContract==='CALL'&&data.signal==='DOWN')||(chosenContract==='PUT'&&data.signal==='UP'));
+     const displaySignal=(digitalUnsupported||directionMismatch)?'NO TRADE':data.signal;
+     const displayBias=digitalUnsupported?'CONTRACT MODEL NOT VALIDATED':directionMismatch?'CONTRACT DIRECTION MISMATCH':data.bias;
      const title=document.createElement('h3');title.textContent=displaySignal+' · '+displayBias;
      const confidence=document.createElement('p');confidence.textContent='Evidence confidence: '+(data.evidence_confidence===null?'Unavailable':data.evidence_confidence+'%')+' — heuristic strength, NOT win probability.';
      const winrate=document.createElement('p');winrate.textContent='Verified historical win rate: NOT YET VALIDATED. No percentage is published until product-specific, contract-and-expiry out-of-sample tests are completed.';
@@ -290,7 +291,6 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        'Risk control: stake is the amount at risk for a standard loss-at-stake digital contract; conventional CFD-style price SL/TP levels do not apply.'
      ];
      planLines.forEach(line=>{const p=document.createElement('p');p.textContent=line;plan.appendChild(p)});
-     const directionMismatch=data.product==='digital'&&((chosenContract==='CALL'&&data.signal==='DOWN')||(chosenContract==='PUT'&&data.signal==='UP'));
      const regime=document.createElement('p');if(data.indicators)regime.textContent='Volatility: '+data.volatility_regime+' · RSI(14): '+data.indicators.rsi_14+' · EMA12: '+data.indicators.ema_12+' · EMA26: '+data.indicators.ema_26;
      const list=document.createElement('ul');(data.evidence||[]).forEach(item=>{const li=document.createElement('li');li.textContent=item;list.appendChild(li)});
      const note=document.createElement('p');note.className='notice';
