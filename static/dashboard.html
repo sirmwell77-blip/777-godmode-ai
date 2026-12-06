@@ -3,6 +3,7 @@
 <header><a class="brand" href="/dashboard" style="text-decoration:none;color:inherit"><span class="mark">777</span><div><b>GODMODE AI</b><small>DERIV OPTIONS INTELLIGENCE</small></div></a><div class="header-right"><span class="badge">PAPER MODE · LIVE ORDERS OFF</span><form method="post" action="/logout" class="logout-form"><button class="secondary">Sign out</button></form></div></header>
 <main><section class="hero"><p class="eyebrow">PRIVATE TRADING WORKSPACE</p><h1>Welcome back.<br><em>Trade with evidence.</em></h1><p id="account">Loading your account…</p></section>
 <section class="panel"><div class="row"><div><p class="eyebrow">DERIV ACCOUNT</p><h2>Connect your Deriv account</h2><p>Connect securely through Deriv authorization. Your Deriv password is never requested by this platform.</p><p id="deriv-status">Checking connection…</p></div><div class="actions"><a class="button" href="/deriv/connect">Connect existing account</a><a class="button secondary" href="/deriv/connect?signup=1">New Deriv registration</a></div></div></section>
+<section class="panel" id="product-selector"><p class="eyebrow">MULTI-PRODUCT WORKSPACE</p><h2>Choose your trading product</h2><p>Select the Deriv product you want the research workspace to focus on. Your choice is saved on this device.</p><div class="product-controls"><label for="product-type">Trading product</label><select id="product-type"><option value="digital">Digital Options</option><option value="accumulator">Accumulator Options</option><option value="multiplier">Multipliers</option><option value="vanilla">Vanilla Options</option><option value="turbo">Turbo Options</option><option value="cfd">CFDs (MT5)</option></select><label for="contract-style">Contract / direction</label><select id="contract-style"></select></div><p id="product-description" class="notice" aria-live="polite"></p><p class="muted">Product selection configures the research workspace only. It does not place orders. CFDs require a separate MT5 connection, which is not currently integrated.</p></section>
 <section class="panel" id="market-scanner"><p class="eyebrow">LIVE MARKET DATA · PUBLIC DERIV FEED</p><h2>Market scanner</h2><p>Live spot quotes are streamed directly from Deriv's public market-data WebSocket. No trading permission or account token is used for this feed.</p>
 <div class="scanner-controls"><label for="market-symbol">Market</label><select id="market-symbol" disabled><option>Loading available markets…</option></select><button id="scanner-connect" class="button secondary" type="button">Reconnect feed</button></div>
 <div class="quote-card"><div><small>SELECTED MARKET</small><h3 id="quote-name">Waiting for market list…</h3></div><div><small>LIVE QUOTE</small><strong id="quote-price">—</strong></div></div>
@@ -11,6 +12,28 @@
 <section class="grid stats"><article class="panel"><small>LEARNING</small><h2>Trade journal</h2><p>Record paper trades and review outcomes, execution quality and risk.</p><a class="button secondary" href="/api/trades" target="_blank" rel="noopener">View journal data</a></article><article class="panel"><small>RISK SIMULATION</small><h2>Recovery research</h2><p>Hybrid Martingale is simulation only. Progression can magnify losses and cannot guarantee recovery.</p></article></section>
 <section class="panel"><h2>System status</h2><p id="status">Checking service…</p><p class="notice">This workspace is paper-only. It does not place live trades, promise returns, or claim a verified win rate. Live execution remains disabled.</p></section><footer>777 GODMODE AI · Independent trading research and record keeping · No profit guarantees</footer></main>
 <script>
+(()=>{
+ const product=document.getElementById('product-type'), style=document.getElementById('contract-style'), desc=document.getElementById('product-description');
+ const catalog={
+  digital:{description:'Digital Options: fixed-payout contracts such as Rise/Fall, Higher/Lower, Touch/No Touch and Digit contracts. Availability depends on the selected market and account.',styles:[['UPORDOWN','Rise / Fall'],['CALL','Higher'],['PUT','Lower'],['ONETOUCH','Touch'],['NOTOUCH','No Touch'],['DIGITMATCH','Matches'],['DIGITDIFF','Differs'],['DIGITOVER','Over'],['DIGITUNDER','Under'],['DIGITODD','Odd'],['DIGITEVEN','Even'],['RANGE','Stays Between'],['EXPIRYRANGE','Goes Outside']]},
+  accumulator:{description:'Accumulator Options: compounding growth contracts with a defined growth rate and range risk. These can compound quickly in either direction.',styles:[['ACCU','Accumulator']]},
+  multiplier:{description:'Multipliers: leveraged Up/Down contracts. Losses can reach the initial stake; leverage increases risk.',styles:[['MULTUP','Up'],['MULTDOWN','Down']]},
+  vanilla:{description:'Vanilla Options: longer-dated call/put style contracts with fixed expiry. Contract availability and pricing must be checked with Deriv.',styles:[['VANILLALONGCALL','Long Call'],['VANILLALONGPUT','Long Put']]},
+  turbo:{description:'Turbo Options: short-duration contracts with barrier-based conditions. Confirm market and contract availability before analysis.',styles:[['TURBOSLONG','Turbo Long'],['TURBOSSHORT','Turbo Short']]},
+  cfd:{description:'CFDs: leveraged contracts normally traded through Deriv MT5 or another supported CFD platform. MT5 account connection and CFD-specific data/controls are not yet integrated here.',styles:[['CFD_BUY','Buy / Long (research selection only)'],['CFD_SELL','Sell / Short (research selection only)']]}
+ };
+ function render(){
+  const item=catalog[product.value];style.replaceChildren();
+  item.styles.forEach(([value,label])=>{const o=document.createElement('option');o.value=value;o.textContent=label;style.appendChild(o)});
+  desc.textContent=item.description;
+  try{localStorage.setItem('777_product_type',product.value);localStorage.setItem('777_contract_style',style.value)}catch(e){}
+ }
+ try{const saved=localStorage.getItem('777_product_type');if(saved&&catalog[saved])product.value=saved}catch(e){}
+ render();
+ try{const savedStyle=localStorage.getItem('777_contract_style');if(savedStyle&&[...style.options].some(o=>o.value===savedStyle))style.value=savedStyle}catch(e){}
+ product.addEventListener('change',render);
+ style.addEventListener('change',()=>{try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
+})();
 Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json())]).then(([h,u])=>{document.getElementById('status').textContent='Service '+h.status+' · Database '+h.database+' · '+h.mode+' mode · Live trading disabled';document.getElementById('account').textContent='Signed in as '+u.email;document.getElementById('deriv-status').textContent=u.deriv_connected?'Deriv connected · '+(u.deriv_loginid||'Account linked'):'No Deriv account connected yet.'}).catch(()=>{document.getElementById('status').textContent='Unable to load account or service status.'});
 (()=>{
  const endpoint='wss://api.derivws.com/trading/v1/options/ws/public';
