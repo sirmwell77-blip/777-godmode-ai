@@ -1,6 +1,6 @@
 import unittest
 
-from app.research import analyze_candles
+from app.research import analyze_candles, backtest_directional_proxy
 
 
 def candles_from_closes(closes):
@@ -64,6 +64,24 @@ class ResearchEngineTests(unittest.TestCase):
     def test_rejects_unknown_product(self):
         with self.assertRaisesRegex(ValueError, "Unsupported trading product"):
             analyze_candles("TEST", candles_from_closes([100] * 40), "unknown")
+
+
+    def test_backtest_uses_holdout_and_reports_directional_proxy_only(self):
+        rows = candles_from_closes([100 + i * 0.1 for i in range(120)])
+        result = backtest_directional_proxy("TEST", rows, "digital", 5)
+        self.assertEqual(result["method"], "chronological walk-forward holdout")
+        self.assertEqual(result["training_candles"], 84)
+        self.assertGreater(result["out_of_sample_candles"], 0)
+        self.assertIn(result["status"], {"INSUFFICIENT SIGNALS", "DIRECTIONAL PROXY ONLY"})
+        self.assertIn("NOT an actual", result["interpretation"])
+
+    def test_backtest_rejects_small_sample(self):
+        with self.assertRaisesRegex(ValueError, "At least 80"):
+            backtest_directional_proxy("TEST", candles_from_closes([100] * 79), "digital")
+
+    def test_backtest_rejects_cfd(self):
+        with self.assertRaisesRegex(ValueError, "five Options"):
+            backtest_directional_proxy("TEST", candles_from_closes([100] * 100), "cfd")
 
 
 if __name__ == "__main__":
