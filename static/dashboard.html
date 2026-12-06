@@ -251,6 +251,16 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        const preferred=preserved||markets.find(m=>m.symbol==='1HZ100V')||markets[0];
        select.value=preferred.symbol;subscribe(preferred.symbol);
      }
+     if(msg.msg_type==='history' && msg.history && Array.isArray(msg.history.times) && Array.isArray(msg.history.prices)){
+       const lastHistoricalEpoch=Number(msg.history.times[msg.history.times.length-1]);
+       const historical=msg.history.times.map((epoch,index)=>({epoch:Number(epoch),quote:String(msg.history.prices[index])}))
+         .filter(t=>Number.isFinite(t.epoch)&&Number.isFinite(Number(t.quote))&&Number(t.quote)>0);
+       const newerLive=tickHistory.filter(t=>Number(t.epoch)>lastHistoricalEpoch);
+       tickHistory=historical.concat(newerLive).sort((a,b)=>a.epoch-b.epoch);
+       if(tickHistory.length>5000)tickHistory=tickHistory.slice(-5000);
+       const tickCount=document.getElementById('candle-count');
+       if(tickCount)tickCount.textContent='Research history: '+candles.length+' completed one-second candles · '+tickHistory.length+' historical/live ticks loaded';
+     }
      if(msg.msg_type==='tick' && msg.tick){
        const t=msg.tick;
        if(t.symbol!==selected)return;
@@ -273,7 +283,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    if(tickSubscriptionId){socket.send(JSON.stringify({forget:tickSubscriptionId}));tickSubscriptionId=null;}
    marketGeneration++;analysisPending=false;
    selected=symbol;renderIndexQuickSwitch();candles=[];tickHistory=[];pipSize=2;activeCandle=null;lastTickAt=0;feedLive=true;updateResearchCount();const panel=document.getElementById('research-result');panel.dataset.hasSignal='0';panel.textContent='Collecting fresh candles for '+symbol+'…';const m=markets.find(x=>x.symbol===symbol);name.textContent=(m&&m.display_name)||symbol;price.textContent='—';stamp.textContent='Waiting for first tick…';setStatus('Subscribing to '+symbol+'…');
-   socket.send(JSON.stringify({ticks:symbol,subscribe:1,req_id:2}));
+   socket.send(JSON.stringify({ticks_history:symbol,count:5000,end:'latest',style:'ticks',req_id:3}));socket.send(JSON.stringify({ticks:symbol,subscribe:1,req_id:2}));
  }
  function renderIndexQuickSwitch(){
   const host=document.getElementById('index-quick-buttons');
