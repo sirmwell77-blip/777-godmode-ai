@@ -3,7 +3,21 @@
 <header><a class="brand" href="/dashboard" style="text-decoration:none;color:inherit"><span class="mark">777</span><div><b>GODMODE AI</b><small>DERIV OPTIONS INTELLIGENCE</small></div></a><div class="header-right"><span class="badge">PAPER MODE · LIVE ORDERS OFF</span><form method="post" action="/logout" class="logout-form"><button class="secondary">Sign out</button></form></div></header>
 <main><section class="hero"><p class="eyebrow">PRIVATE TRADING WORKSPACE</p><h1>Welcome back.<br><em>Trade with evidence.</em></h1><p id="account">Loading your account…</p></section>
 <section class="panel"><div class="row"><div><p class="eyebrow">DERIV ACCOUNT</p><h2>Connect your Deriv account</h2><p>Connect securely through Deriv authorization. Your Deriv password is never requested by this platform.</p><p id="deriv-status">Checking connection…</p></div><div class="actions"><a class="button" href="/deriv/connect">Connect existing account</a><a class="button secondary" href="/deriv/connect?signup=1">New Deriv registration</a></div></div></section>
-<section class="panel" id="product-selector"><p class="eyebrow">MULTI-PRODUCT WORKSPACE</p><h2>Choose your trading product</h2><p>Select the Deriv product you want the research workspace to focus on. Your choice is saved on this device.</p><div class="product-controls"><label for="product-type">Trading product</label><select id="product-type"><option value="digital">Digital Options</option><option value="accumulator">Accumulator Options</option><option value="multiplier">Multipliers</option><option value="vanilla">Vanilla Options</option><option value="turbo">Turbo Options</option><option value="cfd">CFDs (MT5)</option></select><label for="contract-style">Contract / direction</label><select id="contract-style"></select></div><p id="product-description" class="notice" aria-live="polite"></p><p class="muted">Product selection configures the research workspace only. It does not place orders. CFDs require a separate MT5 connection, which is not currently integrated.</p></section>
+<section class="panel" id="product-selector"><p class="eyebrow">MULTI-PRODUCT WORKSPACE</p><h2>Choose your trading product</h2><p>Select the Deriv product you want the research workspace to focus on. Your choice is saved on this device.</p><div class="product-controls"><label for="product-type">Trading product</label><select id="product-type"><option value="digital">Digital Options</option><option value="accumulator">Accumulator Options</option><option value="multiplier">Multipliers</option><option value="vanilla">Vanilla Options</option><option value="turbo">Turbo Options</option><option value="cfd">CFDs (MT5)</option></select><label for="contract-style">Contract / direction</label><select id="contract-style"></select></div><p id="product-description" class="notice" aria-live="polite"></p>
+<div class="quote-builder">
+ <h3>Live contract pricing (proposal only)</h3>
+ <div class="quote-fields">
+  <label>Stake <input id="proposal-amount" type="number" min="0.35" max="1000" step="0.01" value="1"></label>
+  <label>Account currency <input id="proposal-currency" type="text" maxlength="10" value="USD"></label>
+  <label>Duration <input id="proposal-duration" type="number" min="1" max="365" step="1" value="5"></label>
+  <label>Duration unit <select id="proposal-unit"><option value="m">Minutes</option><option value="s">Seconds</option><option value="t">Ticks</option><option value="h">Hours</option><option value="d">Days</option></select></label>
+  <label id="multiplier-field" hidden>Multiplier <input id="proposal-multiplier" type="number" min="1" max="1000" value="10"></label>
+  <label id="growth-field" hidden>Accumulator growth rate <input id="proposal-growth" type="number" min="0.01" max="5" step="0.01" value="0.05"></label>
+ </div>
+ <button id="get-proposal" class="button" type="button">Get live contract quote</button>
+ <div id="proposal-result" class="research-result" aria-live="polite"><p class="muted">Choose a product and market, then request a quote. No order will be placed.</p></div>
+</div>
+<p class="muted">Product selection configures research and quote requests only. It does not place orders. CFDs require a separate MT5 integration, which is not currently connected.</p></section>
 <section class="panel" id="market-scanner"><p class="eyebrow">LIVE MARKET DATA · PUBLIC DERIV FEED</p><h2>Market scanner</h2><p>Live spot quotes are streamed directly from Deriv's public market-data WebSocket. No trading permission or account token is used for this feed.</p>
 <div class="scanner-controls"><label for="market-symbol">Market</label><select id="market-symbol" disabled><option>Loading available markets…</option></select><button id="scanner-connect" class="button secondary" type="button">Reconnect feed</button></div>
 <div class="quote-card"><div><small>SELECTED MARKET</small><h3 id="quote-name">Waiting for market list…</h3></div><div><small>LIVE QUOTE</small><strong id="quote-price">—</strong></div></div>
@@ -31,6 +45,60 @@
  try{const saved=localStorage.getItem('777_product_type');if(saved&&catalog[saved])product.value=saved}catch(e){}
  render();
  try{const savedStyle=localStorage.getItem('777_contract_style');if(savedStyle&&[...style.options].some(o=>o.value===savedStyle))style.value=savedStyle}catch(e){}
+ function syncFields(){
+  document.getElementById('multiplier-field').hidden=product.value!=='multiplier';
+  document.getElementById('growth-field').hidden=product.value!=='accumulator';
+  const unit=document.getElementById('proposal-unit');
+  if(product.value==='vanilla'){unit.value='d';document.getElementById('proposal-duration').value=1}
+  else if(product.value==='turbo'){unit.value='t';document.getElementById('proposal-duration').value=5}
+  else if(product.value==='accumulator'){unit.value='t';document.getElementById('proposal-duration').value=50}
+  else if(product.value==='multiplier'){unit.value='m';document.getElementById('proposal-duration').value=5}
+  else {unit.value='m';document.getElementById('proposal-duration').value=5}
+ }
+ const productRender=render;
+ render=function(){productRender();syncFields()};
+ render();
+ async function requestProposal(){
+  const output=document.getElementById('proposal-result'), market=document.getElementById('market-symbol');
+  const symbol=market&&market.value, amount=Number(document.getElementById('proposal-amount').value);
+  const currency=document.getElementById('proposal-currency').value.trim().toUpperCase();
+  const duration=Number(document.getElementById('proposal-duration').value), unit=document.getElementById('proposal-unit').value;
+  const contract=style.value;
+  if(product.value==='cfd'){output.textContent='CFD quotes are not available through this Options proposal feed. MT5 integration is required.';return}
+  if(!symbol){output.textContent='Select a market first.';return}
+  if(!Number.isFinite(amount)||amount<=0||!Number.isInteger(duration)||duration<1||!/^[A-Z0-9]{2,10}$/.test(currency)){output.textContent='Check stake, duration and account currency.';return}
+  const request={proposal:1,amount,basis:'stake',contract_type:contract,currency,duration,duration_unit:unit,underlying_symbol:symbol,req_id:777};
+  if(product.value==='multiplier')request.multiplier=Number(document.getElementById('proposal-multiplier').value);
+  if(product.value==='accumulator')request.growth_rate=Number(document.getElementById('proposal-growth').value);
+  output.textContent='Requesting a live Deriv proposal for '+symbol+'…';
+  const btn=document.getElementById('get-proposal');btn.disabled=true;
+  let ws,done=false,timer;
+  const finish=()=>{if(done)return;done=true;clearTimeout(timer);btn.disabled=false;try{ws&&ws.close()}catch(e){}};
+  try{
+   ws=new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
+   timer=setTimeout(()=>{finish();output.textContent='Deriv quote timed out. Try again.'},12000);
+   ws.onerror=()=>{finish();output.textContent='Could not connect to Deriv proposal feed.'};
+   ws.onopen=()=>ws.send(JSON.stringify(request));
+   ws.onmessage=(event)=>{
+    const data=JSON.parse(event.data);
+    if(data.req_id!==777)return;
+    if(data.error){finish();output.textContent=(data.error.code||'Deriv error')+': '+data.error.message;return}
+    if(data.msg_type!=='proposal'||!data.proposal)return;
+    const p=data.proposal;finish();
+    const lines=[
+     'Market: '+symbol+' · Product: '+product.options[product.selectedIndex].text+' · Contract: '+contract,
+     'Quoted stake: '+p.ask_price+' '+currency+' · Potential payout: '+p.payout+' '+currency,
+     'Potential net result at expiry: '+(Number(p.payout)-Number(p.ask_price)).toFixed(2)+' '+currency,
+     p.longcode||'Contract description unavailable.',
+     'Quote spot: '+(p.spot??'—')+' · Quote time: '+(p.spot_time?new Date(p.spot_time*1000).toLocaleString():'—'),
+     p.date_expiry?'Expiry: '+new Date(p.date_expiry*1000).toLocaleString():''
+    ].filter(Boolean);
+    const box=document.createElement('div');lines.forEach(line=>{const para=document.createElement('p');para.textContent=line;box.appendChild(para)});
+    const warning=document.createElement('p');warning.className='notice';warning.textContent='Indicative live proposal only. Price and availability can change. This did not buy a contract or place an order.';box.appendChild(warning);output.replaceChildren(box);
+   };
+  }catch(e){finish();output.textContent='Proposal request failed: '+e.message}
+ }
+ document.getElementById('get-proposal').addEventListener('click',requestProposal);
  product.addEventListener('change',render);
  style.addEventListener('change',()=>{try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
 })();
