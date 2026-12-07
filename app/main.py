@@ -70,7 +70,7 @@ def db_init():
             if column not in round_columns:
                 c.execute(text(f"ALTER TABLE bot_paper_rounds ADD COLUMN {column} {definition}"))
         create_tick_archive_tables(c, id_type)
-        c.execute(text("""CREATE TABLE IF NOT EXISTS tick_collector_subscriptions (
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS tick_collector_subscriptions (
           id {id_type},
           user_id INTEGER NOT NULL,
           bot_id INTEGER NOT NULL,
