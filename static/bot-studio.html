@@ -14,12 +14,13 @@
 <div><label for="bot-name">Strategy name</label><input id="bot-name" maxlength="60" required value="My research strategy"></div>
 <div><label for="bot-market">Market symbol</label><input id="bot-market" maxlength="24" required value="1HZ100V"></div>
 <div><label for="bot-contract">Contract</label><select id="bot-contract"><option value="UPORDOWN">Rise / Fall</option><option value="DIGITOVER">Digit Over</option><option value="DIGITUNDER">Digit Under</option><option value="DIGITMATCH">Digit Matches</option><option value="DIGITDIFF">Digit Differs</option><option value="CALL">Higher</option><option value="PUT">Lower</option></select></div>
+<div><label for="bot-currency">Account currency</label><select id="bot-currency"><option>USD</option><option>EUR</option><option>GBP</option></select></div>
 <div><label for="bot-expiry">Expiry (ticks)</label><select id="bot-expiry"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>10</option><option>15</option><option>20</option><option>30</option></select></div>
 <div><label for="bot-stake">Paper stake</label><input id="bot-stake" type="number" min="0.35" max="100" step="0.01" value="1" required></div>
 <div><label for="bot-max-loss">Session loss limit (stake units)</label><input id="bot-max-loss" type="number" min="1" max="20" value="3" required></div>
 <div><label for="bot-max-rounds">Maximum consecutive rounds</label><input id="bot-max-rounds" type="number" min="1" max="100" value="5" required></div>
 <div><label for="bot-digit">Digit target (0–9)</label><input id="bot-digit" type="number" min="0" max="9" value="5" required></div>
-</div><label for="bot-rule">Entry rule / research notes</label><textarea id="bot-rule" rows="3" maxlength="500">Only consider a signal after contract-specific out-of-sample validation. Otherwise NO TRADE.</textarea><button class="btn" type="submit">Save strategy</button><button class="btn secondary" type="button" id="export">Export strategy JSON</button><button class="btn secondary" type="button" id="reset">Reset form</button></form><div id="form-status" class="status" role="status"></div></section>
+</div><label for="bot-rule">Entry rule / research notes</label><textarea id="bot-rule" rows="3" maxlength="500">Only consider a signal after contract-specific out-of-sample validation. Otherwise NO TRADE.</textarea><button class="btn" type="submit">Save strategy</button><button class="btn secondary" type="button" id="export">Export strategy JSON</button><button class="btn" type="button" id="export-xml">Export Deriv Bot XML</button><button class="btn secondary" type="button" id="reset">Reset form</button></form><div id="form-status" class="status" role="status"></div></section>
 <section class="bot-card"><h2>3. Your saved strategies</h2><p class="muted">Saved privately to your signed-in 777 account.</p><div id="bot-list" class="bot-list">Loading saved strategies…</div><div id="list-status" class="status" role="status"></div></section>
 <section class="bot-card"><h2>4. Build roadmap</h2><div class="bot-grid"><div><span class="pill">Stage 1 · This release</span><h3>Strategy builder</h3><p class="muted">Templates, risk settings, private saving and JSON export.</p></div><div><span class="pill">Stage 2</span><h3>Verified backtesting</h3><p class="muted">Contract-specific tick replay, holdout samples, payout-aware net results and repeat validation.</p></div><div><span class="pill">Stage 3</span><h3>Demo bot runner</h3><p class="muted">Explicit demo-account authorization, order lifecycle handling, limits, logs and emergency stop.</p></div><div><span class="pill">Stage 4</span><h3>Optional live execution</h3><p class="muted">Only after independent safety review, user opt-in, broker permission and strict server-side controls.</p></div></div></section>
 <footer class="muted">777 GODMODE AI · Research tools only · No profit guarantee · Live execution disabled</footer>
@@ -34,6 +35,56 @@ function payload(){return {name:$("bot-name").value.trim(),market:$("bot-market"
 function status(id,msg){$(id).textContent=msg}
 document.querySelectorAll("[data-template]").forEach(b=>b.addEventListener("click",()=>{const t=templates[b.dataset.template];$("bot-contract").value=t.contract;$("bot-rule").value=t.rule;status("form-status","Template loaded. Review all settings before saving.")}));
 $("reset").addEventListener("click",()=>{$("bot-form").reset();status("form-status","Form reset.")});
+function xmlEscape(value){return String(value).replace(/[<>&"']/g,c=>({"<":"&lt;",">":"&gt;","&":"&amp;","\\"":"&quot;","'":"&apos;"}[c]))}
+function blockId(){return "g"+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("")}
+function derivXml(data){
+ if(data.contract!=="DIGITDIFF")throw Error("XML export is currently enabled only for Digit Differs (the block structure has been checked against a Deriv Bot XML example). Other contract templates are not yet verified.");
+ if(!/^([A-Z0-9_]{2,24})$/.test(data.market))throw Error("Invalid market symbol.");
+ const rootId=blockId(),optId=blockId(),durId=blockId(),amtId=blockId(),predId=blockId(),buyId=blockId(),durShadow=blockId(),amtShadow=blockId(),predShadow=blockId();
+ const xml=`<?xml version="1.0" encoding="UTF-8"?>
+<xml xmlns="http://www.w3.org/1999/xhtml" collection="false">
+  <block type="trade" id="${rootId}" x="0" y="0">
+    <field name="MARKET_LIST">synthetic_index</field>
+    <field name="SUBMARKET_LIST">random_index</field>
+    <field name="SYMBOL_LIST">${xmlEscape(data.market)}</field>
+    <field name="TRADETYPECAT_LIST">digits</field>
+    <field name="TRADETYPE_LIST">matchesdiffers</field>
+    <field name="TYPE_LIST">DIGITDIFF</field>
+    <field name="CANDLEINTERVAL_LIST">60</field>
+    <field name="TIME_MACHINE_ENABLED">FALSE</field>
+    <field name="RESTARTONERROR">FALSE</field>
+    <statement name="SUBMARKET">
+      <block type="tradeOptions" id="${optId}">
+        <field name="DURATIONTYPE_LIST">t</field>
+        <field name="CURRENCY_LIST">${xmlEscape(data.currency)}</field>
+        <field name="BARRIEROFFSETTYPE_LIST">+</field>
+        <field name="SECONDBARRIEROFFSETTYPE_LIST">-</field>
+        <value name="DURATION">
+          <shadow type="math_number" id="${durShadow}"><field name="NUM">${data.expiry_ticks}</field></shadow>
+          <block type="math_number" id="${durId}"><field name="NUM">${data.expiry_ticks}</field></block>
+        </value>
+        <value name="AMOUNT">
+          <shadow type="math_number" id="${amtShadow}"><field name="NUM">${data.stake}</field></shadow>
+          <block type="math_number" id="${amtId}"><field name="NUM">${data.stake}</field></block>
+        </value>
+        <value name="PREDICTION">
+          <shadow type="math_number" id="${predShadow}"><field name="NUM">${data.digit}</field></shadow>
+          <block type="math_number" id="${predId}"><field name="NUM">${data.digit}</field></block>
+        </value>
+      </block>
+    </statement>
+  </block>
+  <block type="before_purchase" id="${buyId}" x="0" y="260">
+    <statement name="BEFOREPURCHASE_STACK">
+      <block type="purchase" id="${blockId()}"><field name="PURCHASE_LIST">DIGITDIFF</field></block>
+    </statement>
+  </block>
+</xml>`;
+ const doc=new DOMParser().parseFromString(xml,"application/xml");
+ if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="xml")throw Error("Generated XML failed its local format check.");
+ return xml;
+}
+$("export-xml").addEventListener("click",()=>{try{const data=payload();data.currency=$("bot-currency").value;const xml=derivXml(data);const blob=new Blob([xml],{type:"text/xml;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"777-strategy")+".xml";a.click();URL.revokeObjectURL(a.href);status("form-status","Deriv Bot XML exported and checked as well-formed. This is a single-contract Digit Differs template: your written entry rule and session stop limits are not encoded, and it does not loop or auto-run. Import into Deriv Bot and inspect/test in demo before any use.");}catch(e){status("form-status",e.message)}});
 $("export").addEventListener("click",()=>{const data=payload();const blob=new Blob([JSON.stringify({format:"777-godmode-strategy-v1",strategy:data,execution_enabled:false},null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"strategy")+".json";a.click();URL.revokeObjectURL(a.href);status("form-status","Research configuration exported. It is not an executable Deriv Bot XML file.")});
 async function load(){try{const r=await fetch("/api/bots",{credentials:"same-origin"});const j=await r.json();if(!r.ok)throw Error(j.detail||"Could not load strategies");saved=j.bots||[];render()}catch(e){$("bot-list").textContent=e.message}}
 function render(){const box=$("bot-list");box.replaceChildren();if(!saved.length){box.textContent="No saved strategies yet.";return}saved.forEach(bot=>{const item=document.createElement("article");item.className="bot-item";const title=document.createElement("h3");title.textContent=bot.name;const meta=document.createElement("p");meta.className="muted";meta.textContent=bot.market+" · "+bot.contract+" · "+bot.expiry_ticks+" ticks · stake "+bot.stake+" · "+new Date(bot.created_at).toLocaleString();const note=document.createElement("p");note.textContent=bot.entry_rule;const tag=document.createElement("span");tag.className="pill";tag.textContent="PAPER RESEARCH · NOT RUNNING";const del=document.createElement("button");del.className="btn secondary";del.textContent="Delete";del.addEventListener("click",async()=>{if(!confirm("Delete this saved strategy?"))return;const r=await fetch("/api/bots/"+bot.id,{method:"DELETE",credentials:"same-origin"});if(r.ok)load();else status("list-status","Could not delete strategy.")});item.append(title,meta,note,tag,del);box.append(item)})}
