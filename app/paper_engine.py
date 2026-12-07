@@ -55,9 +55,9 @@ def session_stop_reason(total_r, rounds_completed, loss_limit_r, take_profit_r, 
     total = float(total_r)
     rounds = int(rounds_completed)
     if total >= float(take_profit_r):
-        return "Take-profit reached in normalized R outcome units"
+        return "Take-profit reached in stake-normalized net result"
     if total <= -float(loss_limit_r):
-        return "Session loss limit reached in normalized R outcome units"
+        return "Session loss limit reached in stake-normalized net result"
     if rounds >= int(max_rounds):
         return "Maximum paper rounds reached"
     return None
