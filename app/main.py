@@ -70,19 +70,121 @@ def db_init():
             if column not in round_columns:
                 c.execute(text(f"ALTER TABLE bot_paper_rounds ADD COLUMN {column} {definition}"))
         create_tick_archive_tables(c, id_type)
+        c.execute(text("""CREATE TABLE IF NOT EXISTS tick_collector_subscriptions (
+          id INTEGER PRIMARY KEY,
+          user_id INTEGER NOT NULL,
+          bot_id INTEGER NOT NULL,
+          symbol TEXT NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          started_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(user_id,bot_id)
+        )"""))
+        c.execute(text("""CREATE INDEX IF NOT EXISTS ix_tick_collector_subscriptions_symbol_active
+          ON tick_collector_subscriptions(symbol,active)"""))
+        c.execute(text("""CREATE TABLE IF NOT EXISTS tick_collector_state (
+          symbol TEXT PRIMARY KEY,
+          status TEXT NOT NULL,
+          started_at TEXT,
+          last_tick_at TEXT,
+          last_capture_at TEXT,
+          ticks_received BIGINT NOT NULL DEFAULT 0,
+          batches_saved INTEGER NOT NULL DEFAULT 0,
+          reconnects INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          quality_status TEXT,
+          quality_detail TEXT,
+          updated_at TEXT NOT NULL
+        )"""))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
           id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
           created_at TEXT NOT NULL)"""))
 db_init()
 PAPER_TASKS = {}
 TICK_COLLECTOR_TASKS = {}
-TICK_COLLECTOR_USERS = {}
+
+def update_collector_state(symbol, **values):
+    allowed = {"status","started_at","last_tick_at","last_capture_at","ticks_received",
+               "batches_saved","reconnects","last_error","quality_status","quality_detail"}
+    updates = {key:value for key,value in values.items() if key in allowed}
+    if not updates:
+        return
+    updates["updated_at"] = now()
+    with engine.begin() as connection:
+        exists = connection.execute(text("SELECT symbol FROM tick_collector_state WHERE symbol=:s"),
+                                    {"s":symbol}).first()
+        if exists:
+            assignments = ", ".join(f"{key}=:{key}" for key in updates)
+            connection.execute(text(f"UPDATE tick_collector_state SET {assignments} WHERE symbol=:symbol"),
+                               {**updates,"symbol":symbol})
+        else:
+            fields = ["symbol", *updates.keys()]
+            params = {**updates,"symbol":symbol}
+            placeholders = ", ".join(":"+key for key in fields)
+            connection.execute(text(f"INSERT INTO tick_collector_state ({', '.join(fields)}) VALUES ({placeholders})"),
+                               params)
+
+
+async def start_collector_task(symbol):
+    existing = TICK_COLLECTOR_TASKS.get(symbol)
+    if existing and not existing.done():
+        return existing
+    async def runner():
+        update_collector_state(symbol,status="CONNECTING",last_error=None)
+        def on_event(event):
+            kind = event.get("type")
+            if kind == "tick":
+                update_collector_state(symbol,status="RUNNING",last_tick_at=event.get("at"),
+                    ticks_received=event.get("ticks_received"))
+            elif kind == "batch_saved":
+                update_collector_state(symbol,status="RUNNING",last_capture_at=event.get("at"),
+                    batches_saved=event.get("batches_saved"),
+                    quality_status=event.get("quality_status"),quality_detail=event.get("quality_detail"))
+            elif kind == "reconnect":
+                update_collector_state(symbol,status="RECONNECTING",
+                    reconnects=event.get("reconnects"),last_error=event.get("reason"))
+            elif kind == "connected":
+                update_collector_state(symbol,status="RUNNING",last_error=None)
+            elif kind == "stopped":
+                update_collector_state(symbol,status="STOPPED")
+        try:
+            await run_public_tick_collector(engine,symbol,on_event=on_event)
+        finally:
+            active = False
+            with engine.connect() as connection:
+                active = connection.execute(text("SELECT 1 FROM tick_collector_subscriptions WHERE symbol=:s AND active=1 LIMIT 1"),
+                                            {"s":symbol}).first() is not None
+            update_collector_state(symbol,status="RESTART_PENDING" if active else "STOPPED")
+            TICK_COLLECTOR_TASKS.pop(symbol,None)
+    task=asyncio.create_task(runner())
+    TICK_COLLECTOR_TASKS[symbol]=task
+    return task
 
 # A process restart cannot safely resume an in-memory market stream.
 with engine.begin() as _c:
     _c.execute(text("""UPDATE bot_sessions SET status='PAUSED',
       stop_reason='Server restarted; restart the paper session to reconnect the feed',
       updated_at=:t WHERE status IN ('RUNNING_FEED','ARMED_WAITING_FOR_FEED')"""), {"t": datetime.now(timezone.utc).isoformat()})
+
+@app.on_event("startup")
+async def resume_tick_collectors():
+    """Resume opt-in collection subscriptions after an application restart."""
+    with engine.connect() as connection:
+        symbols = connection.execute(text("""SELECT DISTINCT symbol FROM tick_collector_subscriptions
+          WHERE active=1""")).scalars().all()
+    for symbol in symbols:
+        await start_collector_task(symbol)
+
+
+@app.on_event("shutdown")
+async def pause_tick_collector_processes():
+    """Close sockets cleanly; durable subscriptions remain active for next startup."""
+    tasks=list(TICK_COLLECTOR_TASKS.values())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks,return_exceptions=True)
+
 
 def fernet():
     secret = os.getenv("TOKEN_ENCRYPTION_KEY")
@@ -800,65 +902,70 @@ def research_higher_lower_backtest(request: Request, payload: dict):
 
 @app.get("/api/bots/{bot_id}/collector")
 def get_bot_tick_collector(request: Request, bot_id: int):
-    user = require_user(request)
-    with engine.connect() as c:
-        bot = c.execute(text("SELECT market FROM strategy_bots WHERE id=:b AND user_id=:u"),
-                        {"b":bot_id,"u":user["id"]}).first()
-    if not bot:
-        raise HTTPException(404, "Strategy not found.")
-    symbol = bot[0]
-    task = TICK_COLLECTOR_TASKS.get(symbol)
-    owners = TICK_COLLECTOR_USERS.get(symbol, set())
-    active = bool(task and not task.done())
-    return {"symbol":symbol,"active":active,"started_by_this_user":user["id"] in owners,
-            "subscriber_count":len(owners),"batch_size":5000,
-            "source":"Deriv public ticks","account_token_used":False,
-            "live_trading_enabled":False}
+    user=require_user(request)
+    with engine.connect() as connection:
+        bot=connection.execute(text("SELECT market FROM strategy_bots WHERE id=:b AND user_id=:u"),
+                               {"b":bot_id,"u":user["id"]}).first()
+        if not bot:
+            raise HTTPException(404,"Strategy not found.")
+        symbol=bot[0]
+        state=connection.execute(text("SELECT * FROM tick_collector_state WHERE symbol=:s"),
+                                 {"s":symbol}).mappings().first()
+        subscriber_count=connection.execute(text("""SELECT COUNT(*) FROM tick_collector_subscriptions
+          WHERE symbol=:s AND active=1"""),{"s":symbol}).scalar_one()
+        own=connection.execute(text("""SELECT active FROM tick_collector_subscriptions
+          WHERE user_id=:u AND bot_id=:b"""),{"u":user["id"],"b":bot_id}).first()
+    active=bool(state and state["status"] in {"CONNECTING","RUNNING","RECONNECTING","RESTART_PENDING"})
+    return {"symbol":symbol,"active":active,"started_by_this_user":bool(own and own[0]),
+        "subscriber_count":int(subscriber_count),"collector":dict(state) if state else None,
+        "batch_size":5000,"source":"Deriv public ticks","account_token_used":False,
+        "live_trading_enabled":False}
 
 
 @app.post("/api/bots/{bot_id}/collector")
 async def control_bot_tick_collector(request: Request, bot_id: int, payload: dict):
-    user = require_user(request)
-    action = payload.get("action")
+    user=require_user(request)
+    action=payload.get("action")
     if action not in {"start","stop"}:
-        raise HTTPException(400, "Action must be start or stop.")
-    with engine.connect() as c:
-        bot = c.execute(text("SELECT market FROM strategy_bots WHERE id=:b AND user_id=:u"),
-                        {"b":bot_id,"u":user["id"]}).first()
-    if not bot:
-        raise HTTPException(404, "Strategy not found.")
-    symbol = bot[0]
-    if not re.fullmatch(r"[A-Z0-9_]{2,40}", symbol):
-        raise HTTPException(422, "Saved strategy has an invalid market symbol.")
-    owners = TICK_COLLECTOR_USERS.setdefault(symbol, set())
-    task = TICK_COLLECTOR_TASKS.get(symbol)
-    if action == "start":
-        if task is None or task.done():
-            async def run_and_cleanup():
-                try:
-                    await run_public_tick_collector(engine, symbol)
-                finally:
-                    TICK_COLLECTOR_TASKS.pop(symbol, None)
-                    TICK_COLLECTOR_USERS.pop(symbol, None)
-            task = asyncio.create_task(run_and_cleanup())
-            TICK_COLLECTOR_TASKS[symbol] = task
-        owners.add(user["id"])
+        raise HTTPException(400,"Action must be start or stop.")
+    with engine.begin() as connection:
+        bot=connection.execute(text("SELECT market FROM strategy_bots WHERE id=:b AND user_id=:u"),
+                               {"b":bot_id,"u":user["id"]}).first()
+        if not bot:
+            raise HTTPException(404,"Strategy not found.")
+        symbol=bot[0]
+        if not re.fullmatch(r"[A-Z0-9_]{2,40}",symbol):
+            raise HTTPException(422,"Saved strategy has an invalid market symbol.")
+        stamp=now()
+        if action=="start":
+            connection.execute(text("""INSERT INTO tick_collector_subscriptions
+              (user_id,bot_id,symbol,active,started_at,updated_at)
+              VALUES(:u,:b,:s,1,:t,:t)
+              ON CONFLICT(user_id,bot_id) DO UPDATE SET
+              symbol=excluded.symbol,active=1,started_at=excluded.started_at,updated_at=excluded.updated_at"""),
+              {"u":user["id"],"b":bot_id,"s":symbol,"t":stamp})
+        else:
+            connection.execute(text("""UPDATE tick_collector_subscriptions SET active=0,updated_at=:t
+              WHERE user_id=:u AND bot_id=:b"""),{"t":stamp,"u":user["id"],"b":bot_id})
+        subscriber_count=connection.execute(text("""SELECT COUNT(*) FROM tick_collector_subscriptions
+          WHERE symbol=:s AND active=1"""),{"s":symbol}).scalar_one()
+    if action=="start":
+        await start_collector_task(symbol)
         return {"symbol":symbol,"active":True,"action":"started",
-                "batch_size":5000,"source":"Deriv public ticks",
-                "account_token_used":False,"orders_sent":False,
-                "message":"Continuous public tick collection started. Stop it when you have enough data."}
-    owners.discard(user["id"])
-    if not owners and task and not task.done():
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        TICK_COLLECTOR_TASKS.pop(symbol, None)
-        TICK_COLLECTOR_USERS.pop(symbol, None)
-        active = False
-    else:
-        active = bool(task and not task.done())
-    return {"symbol":symbol,"active":active,"action":"stopped_for_this_user",
-            "message":"Your collection subscription was stopped. The shared public stream remains active only if another user is subscribed.",
-            "orders_sent":False}
+          "batch_size":5000,"source":"Deriv public ticks","account_token_used":False,
+          "orders_sent":False,"persistent_subscription":True,
+          "message":"Collection started and your opt-in is saved. It will resume after an application restart."}
+    if not subscriber_count:
+        task=TICK_COLLECTOR_TASKS.get(symbol)
+        if task and not task.done():
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        update_collector_state(symbol,status="STOPPED")
+    return {"symbol":symbol,"active":bool(subscriber_count),"action":"stopped_for_this_user",
+      "subscriber_count":int(subscriber_count),"persistent_subscription":False,
+      "message":"Your collection subscription is stopped. The stream remains active only while another user is subscribed.",
+      "orders_sent":False}
+
 
 @app.get("/api/research/archive")
 def research_archive_collections(request: Request, symbol: Optional[str] = None):
