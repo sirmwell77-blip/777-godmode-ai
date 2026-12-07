@@ -291,8 +291,8 @@ class DigitArchiveValidationTests(unittest.TestCase):
     def test_archive_validator_hides_rate_below_minimum_sample(self):
         from app.research import backtest_digit_archive_sessions
         captures=[
-            {"id":1,"symbol":"TEST","pip_size":2,"ticks":self._ticks(0,300)},
-            {"id":2,"symbol":"TEST","pip_size":2,"ticks":self._ticks(400,300)},
+            {"id":1,"symbol":"TEST","pip_size":2,"ticks":self._ticks(0,120)},
+            {"id":2,"symbol":"TEST","pip_size":2,"ticks":self._ticks(200,120)},
         ]
         result=backtest_digit_archive_sessions("TEST",captures,"DIGITMATCH",1,1,2)
         self.assertIsNone(result["historical_win_rate_percent"])
