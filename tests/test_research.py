@@ -266,7 +266,7 @@ class DigitArchiveValidationTests(unittest.TestCase):
         captures=[
             {"id":1,"symbol":"TEST","pip_size":2,"start_epoch":0,"end_epoch":599,"ticks":self._ticks(0)},
             {"id":2,"symbol":"TEST","pip_size":2,"start_epoch":500,"end_epoch":1099,"ticks":self._ticks(500)},
-            {"id":3,"symbol":"TEST","pip_size":2,"start_epoch":700,"end_epoch":1299,"ticks":self._ticks(700)},
+            {"id":3,"symbol":"TEST","pip_size":2,"start_epoch":1100,"end_epoch":1699,"ticks":self._ticks(1100)},
         ]
         result=backtest_digit_archive_sessions("TEST",captures,"DIGITMATCH",1,1,2)
         self.assertEqual(result["accepted_collection_ids"],[1,3])
