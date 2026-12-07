@@ -370,6 +370,7 @@ async def save_bot(request: Request, payload: dict):
     if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and digit != 5:
         # Digit field is stored for a consistent schema; it has no meaning for non-digit contracts.
         digit = 5
+    await validate_paper_configuration(market.strip().upper(),contract,expiry,stake,currency,digit)
     params = {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
               "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,
               "rule":rule.strip(),"currency":currency,"t":now()}
@@ -423,6 +424,7 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
         raise HTTPException(400, "Risk limits, take-profit or digit are outside allowed ranges.")
     if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"}:
         digit = 5
+    await validate_paper_configuration(market.strip().upper(),contract,expiry,stake,currency,digit)
     with engine.begin() as c:
         active = c.execute(text("""SELECT id FROM bot_sessions
           WHERE bot_id=:b AND user_id=:u AND status IN ('RUNNING_FEED','ARMED_WAITING_FOR_FEED')"""),
@@ -443,27 +445,42 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
 
 async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit=None):
     """Fetch a current Deriv proposal; never buys a contract."""
+    req_id = int(time.time() * 1000) % 2147483000
     request = {"proposal":1,"amount":float(stake),"basis":"stake",
       "contract_type":contract,"currency":currency,"duration":int(expiry_ticks),
-      "duration_unit":"t","underlying_symbol":market}
+      "duration_unit":"t","underlying_symbol":market,"req_id":req_id}
     if contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
         if digit is None or int(digit) < 0 or int(digit) > 9:
             raise ValueError("Choose a last-digit prediction from 0 to 9 for digit contracts.")
-        # Deriv uses barrier for the predicted digit / digit threshold.
         request["barrier"] = str(int(digit))
     uri = "wss://api.derivws.com/trading/v1/options/ws/public"
     async with websockets.connect(uri,open_timeout=12,close_timeout=3,
                                   ping_interval=20,max_size=2**20) as ws:
         await ws.send(json.dumps(request))
-        async for raw in ws:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            raw = await asyncio.wait_for(ws.recv(),timeout=max(0.1,deadline-time.monotonic()))
             message=json.loads(raw)
+            if message.get("req_id") not in (None,req_id):
+                continue
             if message.get("error"):
                 raise RuntimeError(str(message["error"].get("message","Proposal unavailable"))[:180])
             proposal=message.get("proposal")
             if isinstance(proposal,dict):
                 return {"ask_price":float(proposal["ask_price"]),
-                        "payout":float(proposal["payout"]),"currency":currency}
-    raise RuntimeError("Deriv did not return a price proposal.")
+                        "payout":float(proposal["payout"]),"currency":currency,
+                        "duration_ticks":int(expiry_ticks),"barrier":request.get("barrier")}
+    raise RuntimeError("Deriv did not return a price proposal before timeout.")
+
+
+async def validate_paper_configuration(market, contract, expiry_ticks, stake, currency, digit):
+    """A fresh proposal is the final read-only check for expiry and barrier validity."""
+    try:
+        quote = await fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit)
+        return {"valid":True,"duration_ticks":int(expiry_ticks),"barrier":quote.get("barrier"),
+                "ask_price":quote["ask_price"],"payout":quote["payout"],"currency":currency}
+    except (RuntimeError,ValueError,TypeError,KeyError,asyncio.TimeoutError) as exc:
+        raise HTTPException(400,"Deriv did not validate this contract configuration: "+str(exc)[:160])
 
 
 @app.post("/api/bots/{bot_id}/payout-economics")
