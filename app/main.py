@@ -1213,30 +1213,29 @@ def bot_archive_validation(bot_id: int, request: Request):
 
 @app.post("/api/bots/{bot_id}/digit-comparison")
 def bot_digit_contract_comparison(bot_id: int, request: Request):
-    """Compare all six digit contracts using the same chronological archive holdout."""
+    """Compare all six digit contracts on one intact chronological archive capture."""
     user = require_user(request)
     with engine.connect() as c:
         bot = c.execute(text("""SELECT market,expiry_ticks,digit FROM strategy_bots
           WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
         if not bot:
             raise HTTPException(404, "Saved strategy not found.")
-        metadata = c.execute(text("""SELECT id,symbol,pip_size,start_epoch,end_epoch
+        metadata = c.execute(text("""SELECT id,symbol,pip_size,start_epoch,end_epoch,tick_count
           FROM market_tick_collections WHERE symbol=:s
-          ORDER BY start_epoch ASC,id ASC LIMIT 100"""), {"s":bot["market"]}).mappings().all()
-        pip_counts = {}
+          ORDER BY start_epoch DESC,id DESC LIMIT 100"""), {"s":bot["market"]}).mappings().all()
+        capture = None
+        ticks = []
         for row in metadata:
-            pip_counts[int(row["pip_size"])] = pip_counts.get(int(row["pip_size"]), 0) + 1
-        selected_pip = max(pip_counts, key=pip_counts.get) if pip_counts else 2
-        merged = {}
-        for row in metadata:
-            if int(row["pip_size"]) != selected_pip:
-                continue
             rows = c.execute(text("""SELECT epoch,quote FROM market_archive_ticks
               WHERE collection_id=:id ORDER BY tick_index ASC"""), {"id":row["id"]}).mappings().all()
-            for tick in rows:
-                merged[float(tick["epoch"])] = str(tick["quote"])
-    ticks = [{"epoch": epoch, "quote": quote}
-             for epoch, quote in sorted(merged.items())][-5000:]
+            if int(row["tick_count"] or len(rows)) != len(rows) or len(rows) < 500:
+                continue
+            capture = row
+            ticks = [{"epoch":float(tick["epoch"]),"quote":str(tick["quote"])} for tick in rows][-5000:]
+            break
+    if capture is None:
+        raise HTTPException(422, "No single intact archive capture contains at least 500 ticks. Collect a complete capture before running this comparison.")
+    selected_pip = int(capture["pip_size"])
     contracts = ("DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "DIGITODD", "DIGITEVEN")
     results = {}
     for contract in contracts:
@@ -1273,15 +1272,16 @@ def bot_digit_contract_comparison(bot_id: int, request: Request):
     return {
         "strategy_id": bot_id, "symbol": bot["market"],
         "expiry_ticks": int(bot["expiry_ticks"]), "digit_target": int(bot["digit"]),
-        "source": "saved public tick archives; overlapping epochs deduplicated",
-        "archive_captures_used": len(metadata), "unique_ticks_used": len(ticks),
-        "pip_size": selected_pip, "method": "same chronological 70/30 holdout and expanding walk-forward folds for each contract",
+        "source": "one intact saved public tick archive capture",
+        "archive_captures_used": 1, "capture_id": capture["id"],
+        "unique_ticks_used": len(ticks), "pip_size": selected_pip,
+        "method": "same chronological 70/30 holdout and expanding walk-forward folds for each contract; no transitions are created across capture gaps",
         "contracts_tested": list(contracts), "results": results,
         "signal": "NO TRADE", "estimated_win_probability": None,
         "execution_enabled": False, "live_trading_enabled": False,
         "limitations": [
-            "The six contracts are evaluated separately, but all use the same archived market sample.",
-            "A 70/30 holdout and walk-forward folds on one sample are not independent market sessions.",
+            "The six contracts are evaluated separately on the same single archived capture.",
+            "Walk-forward folds reuse this capture and are not independent market sessions.",
             "Historical rates are descriptive and may be hidden when the qualified sample is below the minimum.",
             "Proposal prices, payouts, slippage, and execution are not included; no profitability claim is made.",
             "No result from this report unlocks paper entries or live trading."
