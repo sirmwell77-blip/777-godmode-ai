@@ -517,7 +517,7 @@ async def control_bot_paper_session(request: Request, bot_id: int, payload: dict
             "message":"Paper feed control updated. No broker order was sent."}
 
 @app.delete("/api/bots/{bot_id}")
-def delete_bot(request: Request, bot_id: int):
+async def delete_bot(request: Request, bot_id: int):
     user = require_user(request)
     with engine.begin() as c:
         result = c.execute(text("DELETE FROM strategy_bots WHERE id=:id AND user_id=:u"),
