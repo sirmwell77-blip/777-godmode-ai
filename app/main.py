@@ -55,6 +55,12 @@ def db_init():
         bot_columns = {col["name"] for col in inspect(engine).get_columns("strategy_bots")}
         if "take_profit_stakes" not in bot_columns:
             c.execute(text("ALTER TABLE strategy_bots ADD COLUMN take_profit_stakes REAL NOT NULL DEFAULT 3"))
+        if "currency" not in bot_columns:
+            c.execute(text("ALTER TABLE strategy_bots ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'"))
+        round_columns = {col["name"] for col in inspect(engine).get_columns("bot_paper_rounds")}
+        for column, definition in {"ask_price":"REAL","payout":"REAL","currency":"TEXT","net_profit":"REAL"}.items():
+            if column not in round_columns:
+                c.execute(text(f"ALTER TABLE bot_paper_rounds ADD COLUMN {column} {definition}"))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS bot_paper_rounds (
           id {id_type}, user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL,
           session_id INTEGER NOT NULL, round_number INTEGER NOT NULL,
@@ -142,6 +148,7 @@ def save_bot(request: Request, payload: dict):
     market = payload.get("market")
     contract = payload.get("contract")
     rule = payload.get("entry_rule", "")
+    currency = str(payload.get("currency", "USD")).upper()
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
         raise HTTPException(400, "Strategy name must be 1–60 characters.")
     if not isinstance(market, str) or not re.fullmatch(r"[A-Z0-9_]{2,24}", market.strip().upper()):
@@ -149,6 +156,8 @@ def save_bot(request: Request, payload: dict):
     allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT"}
     if contract not in allowed:
         raise HTTPException(400, "Unsupported contract type for this builder release.")
+    if currency not in {"USD","EUR","GBP","AUD"}:
+        raise HTTPException(400, "Choose USD, EUR, GBP or AUD account currency.")
     if not isinstance(rule, str) or len(rule) > 500:
         raise HTTPException(400, "Entry rule must be 500 characters or fewer.")
     try:
@@ -172,11 +181,11 @@ def save_bot(request: Request, payload: dict):
         digit = 5
     params = {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
               "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,
-              "rule":rule.strip(),"t":now()}
+              "rule":rule.strip(),"currency":currency,"t":now()}
     insert_sql = """INSERT INTO strategy_bots
       (user_id,name,market,contract,expiry_ticks,stake,max_session_loss_stakes,
-       max_consecutive_rounds,take_profit_stakes,digit,entry_rule,mode,created_at)
-      VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:tp,:d,:rule,'paper_research',:t)"""
+       max_consecutive_rounds,take_profit_stakes,digit,currency,entry_rule,mode,created_at)
+      VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:tp,:d,:currency,:rule,'paper_research',:t)"""
     if engine.dialect.name == "postgresql":
         insert_sql += " RETURNING id"
     with engine.begin() as c:
@@ -185,18 +194,37 @@ def save_bot(request: Request, payload: dict):
     return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
+async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency):
+    """Fetch a current Deriv proposal; never buys a contract."""
+    request = {"proposal":1,"amount":float(stake),"basis":"stake",
+      "contract_type":contract,"currency":currency,"duration":int(expiry_ticks),
+      "duration_unit":"t","underlying_symbol":market}
+    uri = "wss://api.derivws.com/trading/v1/options/ws/public"
+    async with websockets.connect(uri,open_timeout=12,close_timeout=3,
+                                  ping_interval=20,max_size=2**20) as ws:
+        await ws.send(json.dumps(request))
+        async for raw in ws:
+            message=json.loads(raw)
+            if message.get("error"):
+                raise RuntimeError(str(message["error"].get("message","Proposal unavailable"))[:180])
+            proposal=message.get("proposal")
+            if isinstance(proposal,dict):
+                return {"ask_price":float(proposal["ask_price"]),
+                        "payout":float(proposal["payout"]),"currency":currency}
+    raise RuntimeError("Deriv did not return a price proposal.")
+
+
 async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
-    """Consume public Deriv ticks and record normalized paper outcomes only."""
-    key = (user_id, bot_id)
+    """Replay public ticks against proposal snapshots. No buy/order call is made."""
+    key=(user_id,bot_id)
     try:
         with engine.connect() as c:
-            bot = c.execute(text("""SELECT market,contract,expiry_ticks,stake,
-              max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,digit
+            bot=c.execute(text("""SELECT market,contract,expiry_ticks,stake,
+              max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,digit,currency
               FROM strategy_bots WHERE id=:b AND user_id=:u"""),
               {"b":bot_id,"u":user_id}).mappings().first()
-        if not bot:
-            return
-        contract = bot["contract"]
+        if not bot:return
+        contract=bot["contract"]
         if contract not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             with engine.begin() as c:
                 c.execute(text("""UPDATE bot_sessions SET status='STOPPED',
@@ -205,94 +233,83 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                   {"t":now(),"id":session_id,"u":user_id})
             return
         with engine.begin() as c:
-            c.execute(text("""UPDATE bot_sessions SET status='RUNNING_FEED',
-              stop_reason=NULL,updated_at=:t WHERE id=:id AND user_id=:u
-              AND status IN ('ARMED_WAITING_FOR_FEED','PAUSED')"""),
+            c.execute(text("""UPDATE bot_sessions SET status='RUNNING_FEED',stop_reason=NULL,updated_at=:t
+              WHERE id=:id AND user_id=:u AND status IN ('ARMED_WAITING_FOR_FEED','PAUSED')"""),
               {"t":now(),"id":session_id,"u":user_id})
-        uri = "wss://api.derivws.com/trading/v1/options/ws/public"
-        async with websockets.connect(uri, open_timeout=12, close_timeout=3,
-                                      ping_interval=20, max_size=2**20) as ws:
+        uri="wss://api.derivws.com/trading/v1/options/ws/public"
+        async with websockets.connect(uri,open_timeout=12,close_timeout=3,
+                                      ping_interval=20,max_size=2**20) as ws:
             await ws.send(json.dumps({"ticks":bot["market"],"subscribe":1}))
-            position = None
+            position=None
             async for raw in ws:
-                message = json.loads(raw)
+                message=json.loads(raw)
                 if message.get("error"):
-                    raise RuntimeError(str(message["error"].get("message","Deriv feed error"))[:180])
-                tick = message.get("tick")
-                if not isinstance(tick,dict):
-                    continue
-                if tick.get("symbol") and tick["symbol"] != bot["market"]:
-                    continue
-                quote = tick.get("quote")
-                epoch = tick.get("epoch")
-                pip_size = tick.get("pip_size")
-                if quote is None or epoch is None or pip_size is None:
-                    continue
+                    raise RuntimeError(str(message["error"].get("message","Feed error"))[:180])
+                tick=message.get("tick")
+                if not isinstance(tick,dict):continue
+                if tick.get("symbol") and tick["symbol"]!=bot["market"]:continue
+                quote,epoch,pip_size=tick.get("quote"),tick.get("epoch"),tick.get("pip_size")
+                if quote is None or epoch is None or pip_size is None:continue
                 try:
-                    epoch = int(epoch)
-                    pip_size = int(pip_size)
-                    quote_text = str(quote)
-                    # Validate tick precision and quote before using the feed.
+                    epoch,pip_size,quote_text=int(epoch),int(pip_size),str(quote)
                     from app.paper_engine import last_digit
                     last_digit(quote_text,pip_size)
-                except (TypeError,ValueError):
-                    continue
+                except (TypeError,ValueError):continue
                 with engine.connect() as c:
-                    status_row = c.execute(text("""SELECT status FROM bot_sessions
-                      WHERE id=:id AND user_id=:u"""),{"id":session_id,"u":user_id}).first()
-                if not status_row or status_row[0] != "RUNNING_FEED":
-                    break
+                    state=c.execute(text("SELECT status FROM bot_sessions WHERE id=:id AND user_id=:u"),
+                                    {"id":session_id,"u":user_id}).first()
+                if not state or state[0]!="RUNNING_FEED":break
                 if position is None:
-                    position = {"quote":quote_text,"epoch":epoch,"remaining":int(bot["expiry_ticks"]),
-                                "pip_size":pip_size}
+                    proposal=await fetch_paper_proposal(bot["market"],contract,bot["expiry_ticks"],
+                                                        bot["stake"],bot["currency"])
+                    position={"quote":quote_text,"epoch":epoch,"remaining":int(bot["expiry_ticks"]),
+                              "pip_size":pip_size,"proposal":proposal}
                     continue
-                position["remaining"] -= 1
-                if position["remaining"] > 0:
-                    continue
-                result = evaluate_contract(contract,position["quote"],quote_text,
-                                           target_digit=bot["digit"],pip_size=pip_size)
-                stamp = now()
+                position["remaining"]-=1
+                if position["remaining"]>0:continue
+                result=evaluate_contract(contract,position["quote"],quote_text,
+                                         target_digit=bot["digit"],pip_size=pip_size)
+                pricing=position["proposal"]
+                net=(pricing["payout"]-pricing["ask_price"] if result["outcome"]=="WIN"
+                     else -pricing["ask_price"])
+                result_r=net/float(bot["stake"])
+                stamp=now()
                 with engine.begin() as c:
-                    current = c.execute(text("""SELECT status,rounds_completed,realized_pnl
+                    current=c.execute(text("""SELECT status,rounds_completed,realized_pnl
                       FROM bot_sessions WHERE id=:id AND user_id=:u"""),
                       {"id":session_id,"u":user_id}).first()
-                    if not current or current[0] != "RUNNING_FEED":
-                        break
-                    rounds = int(current[1] or 0) + 1
-                    total_r = float(current[2] or 0) + float(result["result_r"])
-                    stop_reason = session_stop_reason(
-                        total_r,rounds,bot["max_session_loss_stakes"],
-                        bot["take_profit_stakes"],bot["max_consecutive_rounds"])
-                    status = "STOPPED" if stop_reason else "RUNNING_FEED"
+                    if not current or current[0]!="RUNNING_FEED":break
+                    rounds=int(current[1] or 0)+1
+                    total_r=(float(current[2] or 0)+net)/float(bot["stake"])
+                    reason=session_stop_reason(total_r,rounds,bot["max_session_loss_stakes"],
+                                                bot["take_profit_stakes"],bot["max_consecutive_rounds"])
+                    status="STOPPED" if reason else "RUNNING_FEED"
                     c.execute(text("""INSERT INTO bot_paper_rounds
-                      (user_id,bot_id,session_id,round_number,entry_quote,exit_quote,
-                       entry_epoch,exit_epoch,outcome,result_r,created_at)
-                      VALUES(:u,:b,:s,:n,:eq,:xq,:ee,:xe,:o,:r,:t)"""),
-                      {"u":user_id,"b":bot_id,"s":session_id,"n":rounds,
-                       "eq":position["quote"],"xq":quote_text,"ee":position["epoch"],
-                       "xe":epoch,"o":result["outcome"],"r":result["result_r"],"t":stamp})
+                      (user_id,bot_id,session_id,round_number,entry_quote,exit_quote,entry_epoch,exit_epoch,
+                       outcome,result_r,ask_price,payout,currency,net_profit,created_at)
+                      VALUES(:u,:b,:s,:n,:eq,:xq,:ee,:xe,:o,:r,:ask,:pay,:cur,:net,:t)"""),
+                      {"u":user_id,"b":bot_id,"s":session_id,"n":rounds,"eq":position["quote"],
+                       "xq":quote_text,"ee":position["epoch"],"xe":epoch,"o":result["outcome"],
+                       "r":result_r,"ask":pricing["ask_price"],"pay":pricing["payout"],
+                       "cur":pricing["currency"],"net":net,"t":stamp})
                     c.execute(text("""UPDATE bot_sessions SET status=:st,rounds_completed=:n,
-                      realized_pnl=:p,stop_reason=:why,updated_at=:t
-                      WHERE id=:id AND user_id=:u"""),
-                      {"st":status,"n":rounds,"p":total_r,"why":stop_reason,
+                      realized_pnl=:p,stop_reason=:why,updated_at=:t WHERE id=:id AND user_id=:u"""),
+                      {"st":status,"n":rounds,"p":float(current[2] or 0)+net,"why":reason,
                        "t":stamp,"id":session_id,"u":user_id})
-                if stop_reason:
-                    break
-                position = None
+                if reason:break
+                position=None
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.info("Paper bot %s feed paused: %s",bot_id,type(exc).__name__)
+        logger.info("Payout-aware paper bot %s paused: %s",bot_id,type(exc).__name__)
         with engine.begin() as c:
             c.execute(text("""UPDATE bot_sessions SET status='PAUSED',
-              stop_reason=:r,updated_at=:t WHERE id=:id AND user_id=:u
-              AND status='RUNNING_FEED'"""),
-              {"r":"Public feed disconnected or unavailable; restart to resume",
+              stop_reason=:r,updated_at=:t WHERE id=:id AND user_id=:u AND status='RUNNING_FEED'"""),
+              {"r":"Market feed or proposal unavailable; reconnect and restart the paper session",
                "t":now(),"id":session_id,"u":user_id})
     finally:
-        task = PAPER_TASKS.get(key)
-        if task is asyncio.current_task():
-            PAPER_TASKS.pop(key,None)
+        task=PAPER_TASKS.get(key)
+        if task is asyncio.current_task():PAPER_TASKS.pop(key,None)
 
 
 @app.get("/api/bots/{bot_id}/paper-session")
@@ -309,13 +326,13 @@ def get_bot_paper_session(request: Request, bot_id: int):
         rounds = []
         if row:
             rounds = [dict(x) for x in c.execute(text("""SELECT round_number,entry_quote,
-              exit_quote,entry_epoch,exit_epoch,outcome,result_r FROM bot_paper_rounds
+              exit_quote,entry_epoch,exit_epoch,outcome,result_r,ask_price,payout,currency,net_profit FROM bot_paper_rounds
               WHERE session_id=:s AND user_id=:u ORDER BY round_number DESC LIMIT 20"""),
               {"s":row["id"],"u":user["id"]}).mappings().all()]
     session = dict(row) if row else None
     return {"session":session,"rounds":rounds,"execution_enabled":False,
-            "mode":"paper_tick_replay","result_unit":"R (normalized outcome unit, not currency or Deriv payout)",
-            "message":"Paper outcomes use +1R for a win and -1R for a loss. This is not payout-aware and does not estimate cash P/L."}
+            "mode":"paper_tick_replay","result_unit":"Net simulated account-currency result; R is net result divided by configured stake",
+            "message":"Uses Deriv proposal ask_price and payout snapshots for hypothetical net results. No contract is bought; proposal prices can change before any real execution."}
 
 
 @app.post("/api/bots/{bot_id}/paper-session")
