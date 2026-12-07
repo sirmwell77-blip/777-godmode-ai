@@ -618,18 +618,21 @@ def backtest_digit_strategy(symbol: str, raw_ticks: Any, contract_type: str,
     base_rate = base_wins/base_total if base_total else None
     base_ci = _wilson_interval(base_wins, base_total)
     wins = losses = skipped = 0
-    test_indices = range(split, len(digits)-expiry_ticks, expiry_ticks + 1)
+    insufficient_context = no_training_edge = 0
+    test_indices = list(range(split, len(digits)-expiry_ticks, expiry_ticks + 1))
     for index in test_indices:
         context = train_counts.get(digits[index], {})
         context_total = sum(context.values())
         if context_total < 40:
             skipped += 1
+            insufficient_context += 1
             continue
         context_wins = sum(n for value, n in context.items()
                            if _digit_event(contract_type, value, digit))
         context_ci = _wilson_interval(context_wins, context_total)
         if context_ci is None or base_ci is None or context_ci[0] <= base_ci[1] + 0.02:
             skipped += 1
+            no_training_edge += 1
             continue
         observed = digits[index + expiry_ticks]
         if _digit_event(contract_type, observed, digit):
@@ -649,7 +652,14 @@ def backtest_digit_strategy(symbol: str, raw_ticks: Any, contract_type: str,
         "expiry_ticks": expiry_ticks, "digit": digit,
         "method": "70% chronological training / 30% unseen holdout; fixed training model; non-overlapping expiry outcomes",
         "training_ticks": split, "holdout_ticks": len(digits)-split,
-        "signals_tested": signals, "skipped_holdout_cases": skipped,
+        "training_baseline_samples": base_total,
+        "holdout_windows": len(test_indices),
+        "qualified_signals": signals, "signals_tested": signals,
+        "skipped_holdout_cases": skipped,
+        "skip_reasons": {
+            "insufficient_training_context": insufficient_context,
+            "training_filter_found_no_edge": no_training_edge,
+        },
         "wins": wins, "losses": losses,
         "historical_win_rate_percent": round(100*rate, 2) if rate is not None and signals >= 100 else None,
         "confidence_interval_95_percent": [round(100*x, 2) for x in test_ci] if test_ci and signals >= 100 else None,
