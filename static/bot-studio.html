@@ -15,12 +15,12 @@
 <div><label for="bot-market">Live Deriv market catalogue</label><select id="bot-market" required><option value="1HZ100V">Loading Deriv markets…</option></select><p id="market-catalogue-status" class="muted" role="status">Connecting to Deriv public market catalogue…</p><button class="btn secondary" type="button" id="refresh-markets">Refresh Deriv markets</button></div>
 <div><label for="bot-contract">Contracts available on selected Deriv market</label><select id="bot-contract" required disabled><option value="">Load a market first</option></select><p id="contract-catalogue-status" class="muted" role="status">Select a market to discover its available contracts.</p></div>
 <div><label for="bot-currency">Account currency (must match linked Deriv account)</label><select id="bot-currency"><option>USD</option><option>EUR</option><option>GBP</option></select></div>
-<div><label for="bot-expiry">Expiry (ticks)</label><select id="bot-expiry"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>10</option><option>15</option><option>20</option><option>30</option></select></div>
+<div><label for="bot-expiry">Expiry (ticks)</label><select id="bot-expiry"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>10</option><option>15</option><option>20</option><option>30</option></select><p id="expiry-rule-status" class="muted">A fresh Deriv proposal will validate the selected tick expiry.</p></div>
 <div><label for="bot-stake">Paper stake (proposal amount)</label><input id="bot-stake" type="number" min="0.35" max="100" step="0.01" value="1" required></div>
 <div><label for="bot-max-loss">Session loss limit (stake multiples)</label><input id="bot-max-loss" type="number" min="1" max="20" value="3" required></div>
 <div><label for="bot-take-profit">Session take-profit target (stake multiples)</label><input id="bot-take-profit" type="number" min="0.5" max="100" step="0.5" value="3" required></div>
 <div><label for="bot-max-rounds">Maximum consecutive rounds</label><input id="bot-max-rounds" type="number" min="1" max="100" value="5" required></div>
-<div><label for="bot-digit">Digit target (0–9)</label><input id="bot-digit" type="number" min="0" max="9" value="5" required></div>
+<div id="digit-barrier-field"><label for="bot-digit">Digit barrier / target (0–9)</label><input id="bot-digit" type="number" min="0" max="9" value="5" required><p id="barrier-rule-status" class="muted">Required only for digit contracts.</p></div>
 </div><label for="bot-rule">Entry rule / research notes</label><textarea id="bot-rule" rows="3" maxlength="500">Only consider a signal after contract-specific out-of-sample validation. Otherwise NO TRADE.</textarea><button class="btn" type="submit">Save strategy</button><button class="btn secondary" type="button" id="export">Export strategy JSON</button><button class="btn" type="button" id="export-xml">Export Deriv Bot XML</button><p class="muted">XML export currently supports the checked Digit Differs template on recognised Synthetic Indices. It exports one contract only; written entry rules and session risk limits remain notes, not executable controls.</p><button class="btn secondary" type="button" id="reset">Reset form</button></form><div id="form-status" class="status" role="status"></div></section>
 <section class="bot-card"><h2>3. Your saved strategies</h2><p class="muted">Saved privately to your signed-in 777 account.</p><div id="bot-list" class="bot-list">Loading saved strategies…</div><div id="list-status" class="status" role="status"></div></section>
 <section class="bot-card"><h2>4. Archived market captures</h2><p class="muted">Each successful historical backtest saves its Deriv tick capture with market, timestamp range, quote precision and a SHA-256 integrity fingerprint. Overlapping captures are retained separately and are not automatically treated as independent sessions.</p><button class="btn secondary" type="button" id="refresh-archive">Refresh archive</button><div id="archive-list" class="bot-list">Loading archived captures…</div></section>
@@ -63,8 +63,32 @@ async function loadDerivMarkets(){
  }catch(error){note.textContent="Market catalogue error: "+error.message+" · Retry the refresh before saving a new strategy.";select.replaceChildren();const option=document.createElement("option");option.value="";option.textContent="Could not load Deriv markets";select.append(option);}
  finally{select.disabled=false;}
 }
+function parseDerivDuration(value){
+ const match=String(value||"").trim().match(/^(\d+(?:\.\d+)?)([smhd])$/i);
+ if(!match)return null;
+ const scale={s:1,m:60,h:3600,d:86400}[match[2].toLowerCase()];
+ return {raw:String(value),seconds:Number(match[1])*scale};
+}
+function updateContractRules(meta){
+ const digitTypes=new Set(["DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"]);
+ const isDigit=!!meta&&digitTypes.has(meta.contract_type);
+ $("digit-barrier-field").hidden=!isDigit;
+ $("bot-digit").disabled=!isDigit;
+ $("bot-digit").required=isDigit;
+ const barrierNote=$("barrier-rule-status");
+ if(!meta){barrierNote.textContent="Contract rules unavailable until Deriv contract discovery succeeds.";}
+ else if(isDigit){barrierNote.textContent="A digit barrier is required. Choose a final digit from 0 to 9; a fresh proposal will validate it.";}
+ else if(Number(meta.barriers||0)>0){barrierNote.textContent="Deriv reports "+meta.barriers+" barrier(s). Barrier-offset contracts are not yet configured in this builder.";}
+ else{barrierNote.textContent="No digit barrier is required for "+meta.contract_type+".";}
+ const min=meta?parseDerivDuration(meta.min_contract_duration):null;
+ const max=meta?parseDerivDuration(meta.max_contract_duration):null;
+ $("expiry-rule-status").textContent=meta
+  ?"Deriv duration range: "+(min?min.raw:"not supplied")+" to "+(max?max.raw:"not supplied")+". Tick expiry is separately checked with a fresh Deriv proposal before saving."
+  :"Expiry metadata unavailable. Retry Deriv contract discovery.";
+}
 async function loadDerivContracts(preferredContract=null){
  const market=$("bot-market").value,select=$("bot-contract"),note=$("contract-catalogue-status");
+ window.selectedDerivContractMetadata=null;
  let canSelect=false;select.disabled=true;note.textContent="Requesting contracts_for for "+market+"…";
  try{
   const response=await fetch("/api/markets/"+encodeURIComponent(market)+"/contracts",{credentials:"same-origin"});
@@ -79,10 +103,14 @@ async function loadDerivContracts(preferredContract=null){
   if(desired&&contracts.some(x=>x.contract_type===desired&&supported.has(desired)))select.value=desired;
   else {const first=contracts.find(x=>supported.has(x.contract_type));if(first)select.value=first.contract_type;}
   canSelect=selectable>0;
+  const selected=contracts.find(x=>x.contract_type===select.value)||contracts.find(x=>supported.has(x.contract_type));
+  window.selectedDerivContractMetadata=selected||null;
+  updateContractRules(selected);
   note.textContent="DERIV CONTRACTS · "+contracts.length+" returned · "+selectable+" supported by this builder · "+(data.cached?"cached":"fresh")+(data.stale?" · STALE DATA":"")+(data.warning?" · "+data.warning:"")+". Only returned contract types are listed.";
   if(!selectable)note.textContent+=" No contract can be saved with the current builder.";
  }catch(error){
   select.replaceChildren();const option=document.createElement("option");option.value="";option.textContent="Contract discovery failed";select.append(option);
+  window.selectedDerivContractMetadata=null;updateContractRules(null);
   note.textContent="Contract discovery error: "+error.message+" · Retry before saving.";
   throw error;
  }finally{select.disabled=!canSelect;}
@@ -144,6 +172,7 @@ $("export-xml").addEventListener("click",()=>{try{const data=payload();data.curr
 $("export").addEventListener("click",()=>{const data=payload();const blob=new Blob([JSON.stringify({format:"777-godmode-strategy-v1",strategy:data,execution_enabled:false},null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"strategy")+".json";a.click();URL.revokeObjectURL(a.href);status("form-status","Research configuration exported. It is not an executable Deriv Bot XML file.")});
 loadDerivMarkets().then(()=>loadDerivContracts()).catch(()=>{});
 $("bot-market").addEventListener("change",()=>loadDerivContracts().catch(()=>{}));
+$("bot-contract").addEventListener("change",()=>{const meta=window.selectedDerivContractMetadata;if(meta&&meta.contract_type===$("bot-contract").value)updateContractRules(meta);else loadDerivContracts($("bot-contract").value).catch(()=>{});});
 $("refresh-markets")?.addEventListener("click",()=>loadDerivMarkets().then(()=>loadDerivContracts()).catch(()=>{}));
 async function load(){try{const r=await fetch("/api/bots",{credentials:"same-origin"});const j=await r.json();if(!r.ok)throw Error(j.detail||"Could not load strategies");saved=j.bots||[];render();if(!saved.length)await showRecoveryOption()}catch(e){$("bot-list").textContent=e.message}}
 async function showRecoveryOption(){const box=$("bot-list");try{const r=await fetch("/api/bots/recovery-status",{credentials:"same-origin"});const j=await r.json();if(!r.ok||!j.recoverable)return;const card=document.createElement("article");card.className="bot-item";const title=document.createElement("h3");title.textContent="Recover previous strategy";const detail=document.createElement("p");detail.className="muted";detail.textContent="A missing strategy record can be recreated from the verified orphan history: "+j.strategy.market+" · "+j.strategy.contract+" · "+j.strategy.expiry_ticks+" ticks · "+j.orphaned_rounds+" preserved paper rounds.";const warning=document.createElement("p");warning.className="warning";warning.textContent="This restores the configuration only. Existing rounds and archives remain untouched. The historical replay was not a validated edge. No paper session or broker order will start.";const button=document.createElement("button");button.className="btn";button.textContent="Restore strategy and reconnect history";button.addEventListener("click",async()=>{if(!confirm("Restore the previous strategy record and reconnect its "+j.orphaned_rounds+" existing paper rounds? No rounds or archives will be changed. No session or order will start."))return;button.disabled=true;button.textContent="Restoring safely…";try{const response=await fetch("/api/bots/recover-previous",{method:"POST",credentials:"same-origin"});const result=await response.json();if(!response.ok)throw Error(result.detail||"Recovery failed");detail.textContent=result.message+" Reconnected rounds: "+result.reconnected_paper_rounds+".";warning.textContent=result.warning;button.remove();await load();}catch(error){warning.textContent=error.message;button.disabled=false;button.textContent="Retry recovery";}});card.append(title,detail,warning,button);box.append(card);}catch(e){const note=document.createElement("p");note.className="muted";note.textContent="Recovery check unavailable: "+e.message;box.append(note)}}
