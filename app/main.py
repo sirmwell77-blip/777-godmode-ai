@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
+from app.tick_archive import create_tick_archive_tables, save_tick_collection
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -67,6 +68,7 @@ def db_init():
           entry_quote TEXT NOT NULL, exit_quote TEXT NOT NULL,
           entry_epoch INTEGER NOT NULL, exit_epoch INTEGER NOT NULL,
           outcome TEXT NOT NULL, result_r REAL NOT NULL, created_at TEXT NOT NULL)"""))
+        create_tick_archive_tables(c, id_type)
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
           id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
           created_at TEXT NOT NULL)"""))
@@ -791,6 +793,27 @@ def research_higher_lower_backtest(request: Request, payload: dict):
 
 
 
+@app.get("/api/research/archive")
+def research_archive_collections(request: Request, symbol: Optional[str] = None):
+    """List capture metadata; repeated/overlapping captures are not independent sessions."""
+    require_user(request)
+    query = """SELECT id,symbol,source,captured_at,start_epoch,end_epoch,tick_count,
+               duplicate_rows,pip_size,content_sha256
+               FROM market_tick_collections"""
+    params = {}
+    if symbol:
+        if not re.fullmatch(r"[A-Z0-9_]{2,40}", symbol.upper()):
+            raise HTTPException(422, "Invalid market symbol.")
+        query += " WHERE symbol=:symbol"
+        params["symbol"] = symbol.upper()
+    query += " ORDER BY captured_at DESC,id DESC LIMIT 100"
+    with engine.connect() as c:
+        rows = c.execute(text(query), params).mappings().all()
+    return {"collections":[dict(row) for row in rows],
+            "note":"Each row is a capture, not proof of an independent market session. Overlapping time ranges must be excluded before multi-session validation.",
+            "live_trading_enabled":False}
+
+
 @app.post("/api/bots/{bot_id}/backtest")
 async def bot_strategy_backtest(bot_id: int, request: Request):
     """Run a read-only chronological holdout replay over public Deriv tick history."""
@@ -830,6 +853,11 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
         from decimal import Decimal
         pip_size=max((max(0,-Decimal(str(q)).as_tuple().exponent) for q in (t["quote"] for t in ticks)),default=2)
         pip_size=min(pip_size,10)
+        with engine.begin() as archive_connection:
+            archive_record=save_tick_collection(
+                archive_connection, bot["market"], ticks, pip_size,
+                "Deriv public ticks_history", now()
+            )
         if bot["contract"] in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             result=backtest_digit_strategy(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
             result["walk_forward"]=backtest_digit_walk_forward(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
@@ -839,6 +867,7 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
         raise HTTPException(422,str(exc))
     result["source"]="Deriv public ticks_history"
     result["ticks_received"]=len(ticks)
+    result["archive_collection"]=archive_record
     result["strategy_id"]=bot_id
     result["execution_enabled"]=False
     return result
