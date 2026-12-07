@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -373,6 +373,20 @@ def research_digital_contract(request: Request, payload: dict):
             payload.get("contract_type", ""), payload.get("expiry_ticks", 5),
             payload.get("digit"), payload.get("barrier"), payload.get("barrier2"),
             payload.get("pip_size", 2)
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc))
+    return result
+
+
+@app.post("/api/research/digit-backtest")
+def research_digit_backtest(request: Request, payload: dict):
+    require_user(request)
+    try:
+        result = backtest_digit_strategy(
+            payload.get("symbol", ""), payload.get("ticks"),
+            payload.get("contract_type", ""), payload.get("expiry_ticks", 5),
+            payload.get("digit"), payload.get("pip_size", 2)
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, str(exc))
