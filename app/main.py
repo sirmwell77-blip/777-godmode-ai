@@ -40,6 +40,12 @@ def db_init():
           direction TEXT, stake REAL, duration INTEGER, confidence REAL, martingale_level INTEGER,
           mode TEXT, status TEXT, buy_price REAL, sell_price REAL, payout REAL, profit REAL,
           notes TEXT, created_at TEXT NOT NULL, closed_at TEXT)"""))
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS strategy_bots (
+          id {id_type}, user_id INTEGER NOT NULL, name TEXT NOT NULL, market TEXT NOT NULL,
+          contract TEXT NOT NULL, expiry_ticks INTEGER NOT NULL, stake REAL NOT NULL,
+          max_session_loss_stakes INTEGER NOT NULL, max_consecutive_rounds INTEGER NOT NULL,
+          digit INTEGER NOT NULL, entry_rule TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper_research',
+          created_at TEXT NOT NULL)"""))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
           id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
           created_at TEXT NOT NULL)"""))
@@ -91,6 +97,78 @@ def login_page(request: Request):
 def dashboard(request: Request):
     require_user(request)
     return open(os.path.join(BASE_DIR, "static", "dashboard.html"), encoding="utf-8").read()
+
+@app.get("/bot-studio", response_class=HTMLResponse)
+def bot_studio(request: Request):
+    require_user(request)
+    return open(os.path.join(BASE_DIR, "static", "bot-studio.html"), encoding="utf-8").read()
+
+@app.get("/api/bots")
+def list_bots(request: Request):
+    user = require_user(request)
+    with engine.connect() as c:
+        rows = c.execute(text("""SELECT id,name,market,contract,expiry_ticks,stake,
+          max_session_loss_stakes,max_consecutive_rounds,digit,entry_rule,mode,created_at
+          FROM strategy_bots WHERE user_id=:u ORDER BY id DESC LIMIT 100"""),
+          {"u": user["id"]}).mappings().all()
+    return {"bots": [dict(row) for row in rows], "execution_enabled": False}
+
+@app.post("/api/bots")
+def save_bot(request: Request, payload: dict):
+    user = require_user(request)
+    name = payload.get("name")
+    market = payload.get("market")
+    contract = payload.get("contract")
+    rule = payload.get("entry_rule", "")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+        raise HTTPException(400, "Strategy name must be 1–60 characters.")
+    if not isinstance(market, str) or not re.fullmatch(r"[A-Z0-9_]{2,24}", market.strip().upper()):
+        raise HTTPException(400, "Enter a valid Deriv market symbol.")
+    allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT"}
+    if contract not in allowed:
+        raise HTTPException(400, "Unsupported contract type for this builder release.")
+    if not isinstance(rule, str) or len(rule) > 500:
+        raise HTTPException(400, "Entry rule must be 500 characters or fewer.")
+    try:
+        expiry = int(payload.get("expiry_ticks"))
+        stake = float(payload.get("stake"))
+        loss_limit = int(payload.get("max_session_loss_stakes"))
+        rounds = int(payload.get("max_consecutive_rounds"))
+        digit = int(payload.get("digit"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Expiry, stake, risk limits and digit must be valid numbers.")
+    if expiry not in {1, 2, 3, 5, 10, 15, 20, 30}:
+        raise HTTPException(400, "Expiry must be one of the supported tick intervals.")
+    if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
+        raise HTTPException(400, "Paper stake is outside the configured limit.")
+    if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9):
+        raise HTTPException(400, "Risk limits or digit are outside allowed ranges.")
+    if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and digit != 5:
+        # Digit field is stored for a consistent schema; it has no meaning for non-digit contracts.
+        digit = 5
+    with engine.begin() as c:
+        result = c.execute(text("""INSERT INTO strategy_bots
+          (user_id,name,market,contract,expiry_ticks,stake,max_session_loss_stakes,
+           max_consecutive_rounds,digit,entry_rule,mode,created_at)
+          VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:d,:rule,'paper_research',:t)"""),
+          {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
+           "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"d":digit,
+           "rule":rule.strip(),"t":now()})
+        bot_id = result.lastrowid
+        if bot_id is None and engine.dialect.name == "postgresql":
+            bot_id = c.execute(text("SELECT MAX(id) FROM strategy_bots WHERE user_id=:u"), {"u":user["id"]}).scalar()
+    return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
+            "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
+
+@app.delete("/api/bots/{bot_id}")
+def delete_bot(request: Request, bot_id: int):
+    user = require_user(request)
+    with engine.begin() as c:
+        result = c.execute(text("DELETE FROM strategy_bots WHERE id=:id AND user_id=:u"),
+                           {"id":bot_id,"u":user["id"]})
+    if result.rowcount == 0:
+        raise HTTPException(404, "Strategy not found.")
+    return {"deleted": True}
 
 @app.get("/health")
 def health():
