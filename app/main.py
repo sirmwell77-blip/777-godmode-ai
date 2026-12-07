@@ -347,7 +347,7 @@ async def save_bot(request: Request, payload: dict):
         raise HTTPException(400, "Strategy name must be 1–60 characters.")
     if not isinstance(market, str) or not re.fullmatch(r"[A-Z0-9_]{2,24}", market.strip().upper()):
         raise HTTPException(400, "Enter a valid Deriv market symbol.")
-    allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT"}
+    allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT", "HIGHER", "LOWER"}
     if contract not in allowed:
         raise HTTPException(400, "Unsupported contract type for this builder release.")
     await require_market_contract(market, contract)
@@ -373,8 +373,10 @@ async def save_bot(request: Request, payload: dict):
         raise HTTPException(400, "Barrier offset must be a finite number within supported bounds.")
     if expiry_unit != "t" and contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
         raise HTTPException(400, "Digit contracts currently require tick-based expiry.")
-    if barrier_offset and contract not in {"CALL","PUT"}:
-        raise HTTPException(400, "Barrier offsets are currently supported only for CALL/PUT contracts.")
+    if barrier_offset and contract not in {"CALL","PUT","HIGHER","LOWER"}:
+        raise HTTPException(400, "Barrier offsets are supported only for CALL/PUT/HIGHER/LOWER contracts.")
+    if contract in {"HIGHER","LOWER"} and barrier_offset == 0:
+        raise HTTPException(400, "HIGHER/LOWER contracts require a non-zero barrier offset.")
     if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
         raise HTTPException(400, "Paper stake is outside the configured limit.")
     if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9
@@ -407,7 +409,7 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
     contract = payload.get("contract")
     rule = payload.get("entry_rule", "")
     currency = str(payload.get("currency", "USD")).upper()
-    allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT"}
+    allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT", "HIGHER", "LOWER"}
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
         raise HTTPException(400, "Strategy name must be 1–60 characters.")
     if not isinstance(market, str) or not re.fullmatch(r"[A-Z0-9_]{2,24}", market.strip().upper()):
@@ -437,8 +439,10 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
         raise HTTPException(400, "Barrier offset must be a finite number within supported bounds.")
     if expiry_unit != "t" and contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
         raise HTTPException(400, "Digit contracts currently require tick-based expiry.")
-    if barrier_offset and contract not in {"CALL","PUT"}:
-        raise HTTPException(400, "Barrier offsets are currently supported only for CALL/PUT contracts.")
+    if barrier_offset and contract not in {"CALL","PUT","HIGHER","LOWER"}:
+        raise HTTPException(400, "Barrier offsets are supported only for CALL/PUT/HIGHER/LOWER contracts.")
+    if contract in {"HIGHER","LOWER"} and barrier_offset == 0:
+        raise HTTPException(400, "HIGHER/LOWER contracts require a non-zero barrier offset.")
     if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
         raise HTTPException(400, "Paper stake is outside the configured limit.")
     if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9
@@ -481,8 +485,10 @@ async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, 
         if digit is None or int(digit) < 0 or int(digit) > 9:
             raise ValueError("Choose a last-digit prediction from 0 to 9 for digit contracts.")
         request["barrier"] = str(int(digit))
-    elif contract in {"CALL","PUT"} and float(barrier_offset or 0) != 0:
+    elif contract in {"CALL","PUT","HIGHER","LOWER"} and (float(barrier_offset or 0) != 0 or contract in {"HIGHER","LOWER"}):
         offset=float(barrier_offset)
+        if contract in {"HIGHER","LOWER"} and offset == 0:
+            raise ValueError("HIGHER/LOWER contracts require a non-zero barrier offset.")
         if not __import__("math").isfinite(offset):
             raise ValueError("Barrier offset must be finite.")
         request["barrier"] = format(offset, "+.10g")
@@ -533,7 +539,7 @@ async def bot_payout_economics(bot_id: int, request: Request):
           {"b":bot_id,"u":user["id"]}).mappings().first()
     if not bot:
         raise HTTPException(404, "Saved strategy not found.")
-    if bot["contract"] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+    if bot["contract"] not in {"CALL","PUT","HIGHER","LOWER","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
         raise HTTPException(422, "Payout economics is not available for this contract in this release.")
     try:
         proposal = await fetch_paper_proposal(bot["market"],bot["contract"],
@@ -625,7 +631,7 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
         if not account or account.get("currency")!=bot["currency"]:
             raise RuntimeError("Selected currency does not match your linked Deriv account currency")
         contract=bot["contract"]
-        if contract not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        if contract not in {"CALL","PUT","HIGHER","LOWER","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             with engine.begin() as c:
                 c.execute(text("""UPDATE bot_sessions SET status='STOPPED',
                   stop_reason='This contract needs a direction or contract-specific runner',
@@ -762,7 +768,7 @@ async def control_bot_paper_session(request: Request, bot_id: int, payload: dict
           WHERE id=:b AND user_id=:u"""),{"b":bot_id,"u":user["id"]}).first()
         if not bot:
             raise HTTPException(404,"Strategy not found.")
-        if action == "start" and bot[0] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        if action == "start" and bot[0] not in {"CALL","PUT","HIGHER","LOWER","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             raise HTTPException(422,"This paper runner needs a configured direction; choose Higher, Lower or a digit contract.")
         if action == "start":
             gate = paper_entry_gate()
@@ -1769,7 +1775,7 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
           WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
     if not bot:
         raise HTTPException(404, "Saved strategy not found.")
-    if bot["contract"] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+    if bot["contract"] not in {"CALL","PUT","HIGHER","LOWER","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
         raise HTTPException(422, "This contract is not supported by the current holdout engine.")
     if bot.get("expiry_unit","t")!="t" and bot["contract"] not in {"CALL","PUT"}:
         raise HTTPException(422, "Digit contract holdout currently supports tick expiry only.")
