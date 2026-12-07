@@ -286,3 +286,28 @@ class ExpiryCohortComparisonTests(unittest.TestCase):
         self.assertEqual(len(result["cohorts"]),3)
         self.assertEqual({x["expiry_unit"] for x in result["cohorts"]},{"t","s"})
         self.assertEqual(len({(x["expiry_unit"],x["barrier_offset"]) for x in result["cohorts"]}),3)
+
+
+class HigherLowerBarrierTests(unittest.TestCase):
+    def test_higher_lower_compare_expiry_quote_to_signed_entry_barrier(self):
+        from app.paper_engine import evaluate_contract
+        self.assertEqual(evaluate_contract("HIGHER","100","100.5",barrier_offset=0.25)["outcome"],"WIN")
+        self.assertEqual(evaluate_contract("HIGHER","100","100.2",barrier_offset=0.25)["outcome"],"LOSS")
+        self.assertEqual(evaluate_contract("LOWER","100","99.5",barrier_offset=-0.25)["outcome"],"WIN")
+        self.assertEqual(evaluate_contract("LOWER","100","99.9",barrier_offset=-0.25)["outcome"],"LOSS")
+
+    def test_higher_lower_require_non_zero_offset_in_runner_and_backtest(self):
+        from app.paper_engine import evaluate_contract, backtest_bot_directional_baseline
+        with self.assertRaisesRegex(ValueError,"non-zero barrier"):
+            evaluate_contract("HIGHER","100","101",barrier_offset=0)
+        ticks=[{"quote":str(100+i),"epoch":i} for i in range(200)]
+        with self.assertRaisesRegex(ValueError,"non-zero barrier"):
+            backtest_bot_directional_baseline("R_100",ticks,"LOWER",5,2,"t",0)
+
+    def test_higher_lower_time_expiry_and_barrier_are_shared_by_backtest(self):
+        from app.paper_engine import backtest_bot_directional_baseline
+        ticks=[{"quote":str(100+i),"epoch":i} for i in range(200)]
+        result=backtest_bot_directional_baseline("R_100",ticks,"HIGHER",5,2,"s",2)
+        self.assertEqual(result["expiry_unit"],"s")
+        self.assertEqual(result["barrier_offset"],2.0)
+        self.assertEqual(result["training_windows"],27)
