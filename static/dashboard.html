@@ -381,7 +381,9 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    if(ticks.length<=expiry){out.textContent='Collect more live ticks before testing this expiry.';return}
    out.textContent='Replaying '+ticks.length+' collected ticks for '+contract+'…';
    try{
-     const response=await fetch('/api/research/digital-backtest',{method:'POST',headers:{'Content-Type':'application/json'},
+     const digitContracts=['DIGITMATCH','DIGITDIFF','DIGITOVER','DIGITUNDER','DIGITODD','DIGITEVEN'];
+     const isDigitContract=digitContracts.includes(contract);
+     const response=await fetch(isDigitContract?'/api/research/digit-backtest':'/api/research/digital-backtest',{method:'POST',headers:{'Content-Type':'application/json'},
        body:JSON.stringify({symbol,ticks,contract_type:contract,expiry_ticks:expiry,
          digit:digitRaw===''?null:Number(digitRaw),barrier:barrierRaw===''?null:Number(barrierRaw),
          barrier2:barrier2Raw===''?null:Number(barrier2Raw),pip_size:pipSize})});
@@ -389,12 +391,14 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      if(!response.ok)throw new Error(data.detail||'Contract backtest failed.');
      const title=document.createElement('h3');title.textContent=data.status;
      const summary=document.createElement('p');
-     summary.textContent=contract==='UPORDOWN'
-       ?'Up-move frequency: '+(data.up_move_frequency_percent===null?'Hidden — sample below 100':data.up_move_frequency_percent+'%')+' · Down-move frequency: '+(data.down_move_frequency_percent===null?'Hidden — sample below 100':data.down_move_frequency_percent+'%')
-       :'Historical outcome rate: '+(data.historical_win_rate_percent===null?'Hidden — need at least 100 decided contracts':data.historical_win_rate_percent+'%')+' · 95% interval: '+(data.confidence_interval_95_percent?data.confidence_interval_95_percent[0]+'%–'+data.confidence_interval_95_percent[1]+'%':'Not displayed');
-     const counts=document.createElement('p');counts.textContent='Market: '+data.symbol+' · Contract: '+data.contract_type+' · Expiry: '+data.expiry_ticks+' ticks · Test windows: '+data.test_windows+' · Wins: '+data.wins+' · Losses: '+data.losses+' · Ties: '+data.pushes;
-     const period=document.createElement('p');period.textContent='Collected tick sample: '+data.ticks_supplied+' · Period UTC: '+data.sample_period_utc.start+' to '+data.sample_period_utc.end;
-     const method=document.createElement('p');method.textContent=data.method+'. '+(data.interpretation||'Historical base rate only; this is not a forecast.');
+     summary.textContent=isDigitContract
+       ?'Unseen holdout model win rate: '+(data.historical_win_rate_percent===null?'Hidden — need at least 100 qualifying signals':data.historical_win_rate_percent+'%')+' · Training baseline: '+(data.baseline_win_rate_percent===null?'N/A':data.baseline_win_rate_percent+'%')+' · 95% interval: '+(data.confidence_interval_95_percent?data.confidence_interval_95_percent[0]+'%–'+data.confidence_interval_95_percent[1]+'%':'Not displayed')
+       :contract==='UPORDOWN'
+        ?'Up-move frequency: '+(data.up_move_frequency_percent===null?'Hidden — sample below 100':data.up_move_frequency_percent+'%')+' · Down-move frequency: '+(data.down_move_frequency_percent===null?'Hidden — sample below 100':data.down_move_frequency_percent+'%')
+        :'Historical outcome rate: '+(data.historical_win_rate_percent===null?'Hidden — need at least 100 decided contracts':data.historical_win_rate_percent+'%')+' · 95% interval: '+(data.confidence_interval_95_percent?data.confidence_interval_95_percent[0]+'%–'+data.confidence_interval_95_percent[1]+'%':'Not displayed');
+     const counts=document.createElement('p');counts.textContent='Market: '+data.symbol+' · Contract: '+data.contract_type+' · Expiry: '+data.expiry_ticks+' ticks · Test signals/windows: '+(data.signals_tested??data.test_windows)+' · Wins: '+data.wins+' · Losses: '+data.losses+(data.skipped_holdout_cases!==undefined?' · Skipped: '+data.skipped_holdout_cases:'')+(data.pushes!==undefined?' · Ties: '+data.pushes:'');
+     const period=document.createElement('p');period.textContent=isDigitContract?'Training ticks: '+data.training_ticks+' · Unseen holdout ticks: '+data.holdout_ticks:'Collected tick sample: '+data.ticks_supplied+' · Period UTC: '+data.sample_period_utc.start+' to '+data.sample_period_utc.end;
+     const method=document.createElement('p');method.textContent=data.method+'. '+(data.interpretation||'Holdout result is research-only; not a guaranteed forecast.');
      const note=document.createElement('p');note.className='notice';note.textContent=(data.limitations||[]).join(' ')+' No order is placed.';
      out.replaceChildren(title,summary,counts,period,method,note);
    }catch(error){out.textContent=error.message}
@@ -481,11 +485,11 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
   const ticks=tickHistory.slice(-2000),expiry=Number(document.getElementById('research-expiry-ticks').value);
   const selectedAtStart=style.value;
   const selectedLabelAtStart=catalog.digital.styles.find(item=>item[0]===selectedAtStart)?.[1]||selectedAtStart;
-  const context=document.getElementById('current-analysis-context');
-  if(context)context.textContent='Your setup: Digital Options · '+symbol+' · '+selectedLabelAtStart+' · '+expiry+' tick expiry · digit '+digitRaw+' · barrier '+(barrierRaw||'not set')+' · second barrier '+(barrier2Raw||'not set')+'. Scanner batch: all 13 Digital Options contracts on the same market and expiry.';
   const digitRaw=document.getElementById('research-digit').value;
   const barrierRaw=document.getElementById('research-barrier').value;
   const barrier2Raw=document.getElementById('research-barrier2').value;
+  const context=document.getElementById('current-analysis-context');
+  if(context)context.textContent='Your setup: Digital Options · '+symbol+' · '+selectedLabelAtStart+' · '+expiry+' tick expiry · digit '+(digitRaw||'not applicable')+' · barrier '+(barrierRaw||'not set')+' · second barrier '+(barrier2Raw||'not set')+'. Scanner batch: all 13 Digital Options contracts on the same market and expiry.';
   const digit=digitRaw===''?5:Number(digitRaw);
   autoScanResults.replaceChildren();
   autoScanStatus.textContent='Scanning all '+digitalContracts.length+' contract types for '+symbol+'…';
