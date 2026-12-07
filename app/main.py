@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation, scan_digit_contracts
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, payout_aware_holdout_evaluation, summarize_payout_history, compare_strategy_histories, paper_entry_gate
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, payout_aware_holdout_evaluation, wilson_confidence_interval_percent, summarize_payout_history, compare_strategy_histories, paper_entry_gate
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import BATCH_SIZE, run_public_tick_collector
 from app.research_readiness import assess_market_readiness
