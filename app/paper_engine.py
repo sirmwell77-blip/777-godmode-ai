@@ -166,3 +166,61 @@ def payout_economics(ask_price, payout, stake):
             "This calculation does not place or recommend a trade.",
         ],
     }
+
+def summarize_payout_history(rounds, minimum_sample=100):
+    """Summarize stored proposal snapshots paired with paper outcomes.
+
+    Only completed rows with valid ask/payout/net values are included. This is
+    realized paper replay accounting, not a forward expected-value forecast.
+    """
+    from decimal import Decimal, InvalidOperation
+    if not isinstance(minimum_sample, int) or isinstance(minimum_sample, bool) or minimum_sample < 1:
+        raise ValueError("minimum_sample must be a positive integer")
+    valid=[]
+    for row in rounds:
+        try:
+            ask=Decimal(str(row["ask_price"]))
+            payout=Decimal(str(row["payout"]))
+            net=Decimal(str(row["net_profit"]))
+            stake=Decimal(str(row["stake"]))
+            outcome=str(row["outcome"]).upper()
+            if not all(x.is_finite() for x in (ask,payout,net,stake)) or ask<=0 or payout<=ask or stake<=0:
+                continue
+            if outcome not in {"WIN","LOSS"}: continue
+            valid.append((ask,payout,net,stake,outcome))
+        except (KeyError,InvalidOperation,TypeError,ValueError):
+            continue
+    n=len(valid)
+    if not n:
+        return {"sample_count":0,"status":"NO COMPLETED PRICED PAPER ROUNDS",
+                "observed_win_rate":None,"break_even_probability":None,
+                "realized_net_profit":None,"realized_roi_percent":None,
+                "historical_ev_per_stake":None,"forward_expected_value":None,
+                "historical_result":"NOT ASSESSED"}
+    total_ask=sum((x[0] for x in valid),Decimal(0))
+    total_payout=sum((x[1] for x in valid),Decimal(0))
+    total_net=sum((x[2] for x in valid),Decimal(0))
+    total_stake=sum((x[3] for x in valid),Decimal(0))
+    wins=sum(1 for x in valid if x[4]=="WIN")
+    break_even=total_ask/total_payout
+    win_rate=Decimal(wins)/Decimal(n)
+    roi=total_net/total_stake*100
+    sufficient=n>=minimum_sample
+    return {
+        "sample_count":n,"wins":wins,"losses":n-wins,
+        "observed_win_rate_percent":round(float(win_rate*100),4) if sufficient else None,
+        "break_even_probability_percent":round(float(break_even*100),4),
+        "realized_net_profit":round(float(total_net),8),
+        "realized_roi_percent":round(float(roi),4) if sufficient else None,
+        "historical_ev_per_stake":round(float(total_net/total_stake),8) if sufficient else None,
+        "forward_expected_value":None,
+        "historical_result":("POSITIVE PAPER REPLAY RESULT" if total_net>0 else "NEGATIVE PAPER REPLAY RESULT" if total_net<0 else "BREAKEVEN PAPER REPLAY RESULT") if sufficient else "INSUFFICIENT SAMPLE — RESULT NOT QUALIFIED",
+        "status":"SUFFICIENT PAPER SAMPLE — NOT A LIVE OR FUTURE PROFITABILITY CLAIM" if sufficient else "INSUFFICIENT PAPER SAMPLE",
+        "limitations":[
+            "Uses stored proposal ask/payout snapshots paired with simulated paper outcomes only.",
+            "Historical paper replay performance is not a forward expected-value estimate.",
+            "The minimum sample threshold does not establish independent market sessions.",
+            "Proposal timing, execution, slippage and real fills may differ from the replay.",
+            "No live orders are placed; this result is not a trading recommendation.",
+        ],
+    }
