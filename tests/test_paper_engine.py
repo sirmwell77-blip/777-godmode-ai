@@ -229,3 +229,44 @@ class WilsonIntervalTests(unittest.TestCase):
             wilson_confidence_interval_percent(-1, 4)
         with self.assertRaises(ValueError):
             wilson_confidence_interval_percent(1.5, 4)
+
+
+class ConfiguredExpiryAndBarrierTests(unittest.TestCase):
+    def test_call_put_use_same_entry_relative_barrier_threshold(self):
+        from app.paper_engine import evaluate_contract
+        self.assertEqual(evaluate_contract("CALL","100","100.5",barrier_offset=0.25)["outcome"],"WIN")
+        self.assertEqual(evaluate_contract("CALL","100","100.2",barrier_offset=0.25)["outcome"],"LOSS")
+        self.assertEqual(evaluate_contract("PUT","100","99.5",barrier_offset=-0.25)["outcome"],"WIN")
+        self.assertEqual(evaluate_contract("PUT","100","99.9",barrier_offset=-0.25)["outcome"],"LOSS")
+
+    def test_digit_contract_rejects_directional_barrier_offset(self):
+        from app.paper_engine import evaluate_contract
+        with self.assertRaisesRegex(ValueError,"only for CALL/PUT"):
+            evaluate_contract("DIGITMATCH","100","100.01",target_digit=1,barrier_offset=0.1)
+
+    def test_timed_expiry_resolves_first_tick_at_or_after_target(self):
+        from app.paper_engine import backtest_bot_directional_baseline
+        ticks=[{"quote":str(100+i),"epoch":i} for i in range(200)]
+        result=backtest_bot_directional_baseline("R_100",ticks,"CALL",5,2,"s",2)
+        self.assertEqual(result["expiry_value"],5)
+        self.assertEqual(result["expiry_unit"],"s")
+        self.assertEqual(result["barrier_offset"],2.0)
+        self.assertEqual(result["training_windows"],27)
+        self.assertEqual(result["holdout_windows"],11)
+        self.assertEqual(result["signal"],"NO TRADE")
+        self.assertFalse(result["strategy_edge_validated"])
+
+    def test_tick_expiry_remains_backward_compatible(self):
+        from app.paper_engine import backtest_bot_directional_baseline
+        ticks=[{"quote":str(100+i),"epoch":i} for i in range(200)]
+        result=backtest_bot_directional_baseline("R_100",ticks,"CALL",5,2)
+        self.assertEqual(result["expiry_ticks"],5)
+        self.assertEqual(result["expiry_unit"],"t")
+
+    def test_time_expiry_rejects_unsupported_units_and_bounds(self):
+        from app.paper_engine import backtest_bot_directional_baseline
+        ticks=[{"quote":str(100+i),"epoch":i} for i in range(200)]
+        with self.assertRaisesRegex(ValueError,"Expiry"):
+            backtest_bot_directional_baseline("R_100",ticks,"CALL",1,2,"w",0)
+        with self.assertRaisesRegex(ValueError,"Expiry"):
+            backtest_bot_directional_baseline("R_100",ticks,"CALL",86401,2,"s",0)
