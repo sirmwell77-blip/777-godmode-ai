@@ -65,3 +65,20 @@ class PayoutAwarePaperTests(unittest.TestCase):
         from app.paper_engine import payout_aware_result
         for args in [("WIN",0,1,1),("WIN",2,1,1),("LOSS",1,2,0)]:
             with self.assertRaises(ValueError):payout_aware_result(*args)
+
+
+class DirectionalHoldoutTests(unittest.TestCase):
+    def test_directional_holdout_splits_chronologically_and_hides_small_rate(self):
+        from app.paper_engine import backtest_bot_directional_baseline
+        ticks=[{"quote":str(100+i),"epoch":i} for i in range(200)]
+        result=backtest_bot_directional_baseline("R_100",ticks,"CALL",5,2)
+        self.assertEqual(result["training_ticks"],140)
+        self.assertEqual(result["holdout_ticks"],60)
+        self.assertIsNone(result["historical_win_rate_percent"])
+        self.assertEqual(result["signal"],"NO TRADE")
+        self.assertFalse(result["strategy_edge_validated"])
+
+    def test_directional_holdout_rejects_bad_order(self):
+        from app.paper_engine import backtest_bot_directional_baseline
+        ticks=[{"quote":"1","epoch":2},{"quote":"2","epoch":1}]
+        with self.assertRaises(ValueError): backtest_bot_directional_baseline("R_100",ticks,"CALL",1,2)
