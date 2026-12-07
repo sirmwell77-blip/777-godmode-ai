@@ -167,6 +167,82 @@ def payout_economics(ask_price, payout, stake):
         ],
     }
 
+def payout_aware_holdout_evaluation(holdout, ask_price, payout, stake, minimum_sample=100):
+    """Apply one current proposal snapshot to a contract-specific holdout outcome sample.
+
+    This is a pricing scenario on historical holdout outcomes, not a historical
+    payout replay or forward expected-value forecast.
+    """
+    from decimal import Decimal, InvalidOperation
+    try:
+        ask, paid, amount = Decimal(str(ask_price)), Decimal(str(payout)), Decimal(str(stake))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Proposal prices and stake must be valid numbers.")
+    if not all(x.is_finite() for x in (ask, paid, amount)) or ask <= 0 or paid <= ask or amount <= 0:
+        raise ValueError("A valid proposal requires positive stake and payout greater than ask price.")
+    if not isinstance(minimum_sample, int) or isinstance(minimum_sample, bool) or minimum_sample < 1:
+        raise ValueError("minimum_sample must be a positive integer.")
+    wins, losses = int(holdout.get("wins", 0)), int(holdout.get("losses", 0))
+    n = wins + losses
+    if wins < 0 or losses < 0 or n < 0:
+        raise ValueError("Holdout outcomes must be non-negative.")
+    break_even = ask / paid
+    result = {
+        "sample_count": n,
+        "wins": wins,
+        "losses": losses,
+        "ask_price": float(ask),
+        "gross_payout_if_win": float(paid),
+        "net_profit_if_win": float(paid - ask),
+        "net_profit_if_loss": float(-ask),
+        "break_even_win_rate_percent": round(float(break_even * 100), 4),
+        "observed_holdout_win_rate_percent": None,
+        "holdout_net_profit_at_current_quote": None,
+        "holdout_roi_percent_at_current_quote": None,
+        "holdout_ev_per_contract_at_current_quote": None,
+        "ev_confidence_interval_per_contract": None,
+        "pricing_basis": "one current Deriv proposal snapshot applied hypothetically to historical holdout outcomes",
+        "forward_expected_value": None,
+        "status": "INSUFFICIENT HOLDOUT SAMPLE",
+        "signal": "NO TRADE",
+        "mode": "research_only",
+    }
+    if n < minimum_sample:
+        return result
+    p = Decimal(wins) / Decimal(n)
+    net_win, net_loss = paid - ask, -ask
+    ev = p * net_win + (Decimal(1) - p) * net_loss
+    total_net = Decimal(wins) * net_win + Decimal(losses) * net_loss
+    interval = holdout.get("confidence_interval_95_percent")
+    ev_interval = None
+    if isinstance(interval, (list, tuple)) and len(interval) == 2:
+        try:
+            low, high = Decimal(str(interval[0])) / 100, Decimal(str(interval[1])) / 100
+            ev_interval = [float(low * paid - ask), float(high * paid - ask)]
+        except (InvalidOperation, TypeError, ValueError):
+            ev_interval = None
+    result.update({
+        "observed_holdout_win_rate_percent": round(float(p * 100), 4),
+        "holdout_net_profit_at_current_quote": round(float(total_net), 8),
+        "holdout_roi_percent_at_current_quote": round(float(total_net / (ask * n) * 100), 4),
+        "holdout_ev_per_contract_at_current_quote": round(float(ev), 8),
+        "ev_confidence_interval_per_contract": [round(x, 8) for x in ev_interval] if ev_interval else None,
+    })
+    if ev_interval and ev_interval[0] > 0:
+        result["status"] = "POSITIVE HOLDOUT EV AT CURRENT QUOTE — REQUIRES INDEPENDENT REPLICATION"
+    elif ev_interval and ev_interval[1] < 0:
+        result["status"] = "NEGATIVE HOLDOUT EV AT CURRENT QUOTE"
+    else:
+        result["status"] = "NO CLEAR PAYOUT-ADJUSTED EDGE"
+    result["limitations"] = [
+        "The current proposal snapshot is applied hypothetically to historical holdout outcomes; historical prices and payouts were not archived for each outcome.",
+        "The confidence interval reflects the holdout win-rate interval transformed by this payout snapshot; it does not account for serial dependence or market regime changes.",
+        "This is not forward expected value, a live-fill estimate, or a profitability guarantee.",
+        "No signal is activated; NO TRADE remains mandatory.",
+    ]
+    return result
+
+
 def summarize_payout_history(rounds, minimum_sample=100):
     """Summarize stored proposal snapshots paired with paper outcomes.
 
