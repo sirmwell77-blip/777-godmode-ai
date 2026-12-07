@@ -220,7 +220,7 @@ class DigitHoldoutDiagnosticsTests(unittest.TestCase):
         from app.research import backtest_digit_strategy
         # Deterministic, varied digits; the test is about honest sample accounting,
         # not about manufacturing a profitable signal.
-        ticks=[{"quote":f"100.0{(i * 7 + i // 10) % 10}","epoch":i} for i in range(1200)]
+        ticks=[{"quote":f"100.{((i * 7 + i // 10) % 100):02d}","epoch":i} for i in range(1200)]
         result=backtest_digit_strategy("1HZ100V",ticks,"DIGITOVER",5,5,3)
         self.assertEqual(result["holdout_windows"],
                          len(range(result["training_ticks"],len(ticks)-5,6)))
@@ -229,4 +229,4 @@ class DigitHoldoutDiagnosticsTests(unittest.TestCase):
                          result["qualified_signals"]+result["skipped_holdout_cases"])
         self.assertEqual(sum(result["skip_reasons"].values()),
                          result["skipped_holdout_cases"])
-        self.assertEqual(result["signal"],"NO TRADE" if not result["validated_edge"] else "NO TRADE")
+        self.assertEqual(result["mode"],"research_only")
