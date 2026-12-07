@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, HTTPException, Form, WebSocket, WebSocketD
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_higher_lower_strategy
 
@@ -46,6 +46,14 @@ def db_init():
           max_session_loss_stakes INTEGER NOT NULL, max_consecutive_rounds INTEGER NOT NULL,
           digit INTEGER NOT NULL, entry_rule TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'paper_research',
           created_at TEXT NOT NULL)"""))
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS bot_sessions (
+          id {id_type}, user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL,
+          status TEXT NOT NULL, rounds_completed INTEGER NOT NULL DEFAULT 0,
+          realized_pnl REAL NOT NULL DEFAULT 0, stop_reason TEXT,
+          started_at TEXT NOT NULL, updated_at TEXT NOT NULL)"""))
+        bot_columns = {col["name"] for col in inspect(engine).get_columns("strategy_bots")}
+        if "take_profit_stakes" not in bot_columns:
+            c.execute(text("ALTER TABLE strategy_bots ADD COLUMN take_profit_stakes REAL NOT NULL DEFAULT 3"))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
           id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
           created_at TEXT NOT NULL)"""))
