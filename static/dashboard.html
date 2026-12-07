@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Workspace · 777 GODMODE AI</title><link rel="stylesheet" href="/static/style.css"><style>.workspace-tabs{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 24px}.workspace-tab{background:#263653;color:#eef2ff;border:1px solid #435477;border-radius:9px;padding:13px 18px;font-weight:800}.workspace-tab.active{background:#e7bc54;color:#17130a;border-color:#e7bc54}.mt5-status-card,.mt5-placeholder{background:#0b1222;border:1px solid #34415f;border-radius:12px;padding:18px;margin:18px 0}.mt5-status-card strong{color:#f4c95d}.mt5-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px}.mt5-controls label{display:flex;flex-direction:column;gap:8px;color:#aab6d4;font-weight:700}.mt5-controls select{padding:13px;background:#0b1222;border:1px solid #34415f;border-radius:8px;color:#eef2ff} [hidden]{display:none!important}.contract-quick-switch{margin:12px 0;padding:12px;border:1px solid #475569;border-radius:12px}.contract-quick-switch strong{display:block;font-size:.78rem;letter-spacing:.08em;margin-bottom:9px}.contract-quick-buttons{display:flex;flex-wrap:wrap;gap:7px}.contract-quick-buttons button{border:1px solid #64748b;border-radius:999px;padding:8px 12px;background:transparent;color:inherit;font-weight:600;cursor:pointer}.contract-quick-buttons button.active{background:#dbeafe;color:#0f172a;border-color:#60a5fa}.contract-quick-buttons button:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
 .index-quick-switch{margin:10px 0 16px;padding:12px;border:1px solid #475569;border-radius:12px}.index-quick-switch strong{display:block;font-size:.78rem;letter-spacing:.08em;margin-bottom:8px}.index-quick-buttons{display:flex;gap:8px;overflow-x:auto;padding:2px 1px 8px;scrollbar-width:thin}.index-quick-buttons button{flex:0 0 auto;border:1px solid #64748b;border-radius:999px;padding:9px 13px;background:transparent;color:inherit;font-weight:600;cursor:pointer;white-space:nowrap}.index-quick-buttons button.active{background:#dbeafe;color:#0f172a;border-color:#60a5fa}.index-quick-buttons button:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
-.digit-live-panel{margin:16px 0;padding:16px;border:1px solid #475569;border-radius:14px;background:#0b1222}.digit-live-heading,.digit-live-readout{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.digit-live-heading strong{letter-spacing:.08em}.digit-live-heading span{font-size:.75rem;font-weight:800;color:#f4c95d}.digit-track{position:relative;margin:28px 6px 14px;padding-top:17px}.digit-track-numbers{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:5px}.digit-track-number{display:grid;place-items:center;min-height:42px;border:1px solid #52617d;border-radius:8px;font-weight:800;color:#e2e8f0;background:#17243a}.digit-track-number.active{background:#e7bc54;color:#17130a;border-color:#e7bc54;box-shadow:0 0 12px #e7bc5470}.digit-pointer{position:absolute;top:-2px;left:0;transform:translateX(-50%);font-size:19px;color:#e7bc54;transition:left .16s ease;line-height:1}.digit-live-readout{margin-top:12px}.digit-live-readout strong{color:#f4c95d}.digit-live-readout #digit-live-prediction{color:#fb7185}</style></head><body>
+.digit-live-panel{margin:16px 0;padding:16px;border:1px solid #475569;border-radius:14px;background:#0b1222}.digit-live-heading,.digit-live-readout{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.digit-live-heading strong{letter-spacing:.08em}.digit-live-heading span{font-size:.75rem;font-weight:800;color:#f4c95d}.digit-track{position:relative;margin:28px 6px 14px;padding-top:17px}.digit-track-numbers{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:5px}.digit-track-number{display:grid;place-items:center;min-height:42px;border:1px solid #52617d;border-radius:8px;font-weight:800;color:#e2e8f0;background:#17243a}.digit-track-number.active{background:#e7bc54;color:#17130a;border-color:#e7bc54;box-shadow:0 0 12px #e7bc5470}.digit-track-number.selected-target{outline:3px solid #38bdf8;outline-offset:3px;position:relative}.digit-track-number.selected-target:after{content:'SELECTED';position:absolute;top:-21px;left:50%;transform:translateX(-50%);font-size:8px;letter-spacing:.04em;color:#7dd3fc;white-space:nowrap}.digit-pointer{position:absolute;top:-2px;left:0;transform:translateX(-50%);font-size:19px;color:#e7bc54;transition:left .16s ease;line-height:1}.digit-live-readout{margin-top:12px}.digit-live-readout strong{color:#f4c95d}.digit-live-readout #digit-live-prediction{color:#fb7185}</style></head><body>
 <header><a class="brand" href="/dashboard" style="text-decoration:none;color:inherit"><span class="mark">777</span><div><b>GODMODE AI</b><small>DERIV OPTIONS INTELLIGENCE</small></div></a><div class="header-right"><span class="badge">PAPER MODE · LIVE ORDERS OFF</span><form method="post" action="/logout" class="logout-form"><button class="secondary">Sign out</button></form></div></header>
 <main><nav class="workspace-tabs" aria-label="Trading intelligence workspaces"><button type="button" class="workspace-tab active" data-workspace="options">OPTIONS INTELLIGENCE</button><button type="button" class="workspace-tab" data-workspace="mt5">MT5 INTELLIGENCE</button></nav><section class="hero"><p class="eyebrow">PRIVATE TRADING WORKSPACE</p><h1>Welcome back.<br><em>Trade with evidence.</em></h1><p id="account">Loading your account…</p></section>
 <section class="panel"><div class="row"><div><p class="eyebrow">DERIV ACCOUNT</p><h2>Connect your Deriv account</h2><p>Connect securely through Deriv authorization. Your Deriv password is never requested by this platform.</p><p id="deriv-status">Checking connection…</p></div><div class="actions"><a class="button" href="/deriv/connect">Connect existing account</a><a class="button secondary" href="/deriv/connect?signup=1">New Deriv registration</a></div></div></section>
@@ -28,7 +28,7 @@
 <div class="scanner-controls"><label for="market-symbol">Market</label><select id="market-symbol" disabled><option>Loading available markets…</option></select><button id="scanner-connect" class="button secondary" type="button">Reconnect feed</button></div><div id="index-quick-switch" class="index-quick-switch"><strong>ONE-CLICK INDEX SWITCH</strong><div id="index-quick-buttons" class="index-quick-buttons"><span class="muted">Loading available indices…</span></div></div>
 <div class="quote-card"><div><small>SELECTED MARKET</small><h3 id="quote-name">Waiting for market list…</h3></div><div><small>LIVE QUOTE</small><strong id="quote-price">—</strong></div></div>
 <p id="scanner-status" class="scanner-status" role="status" aria-live="polite">Connecting to Deriv public feed…</p><p id="quote-time" class="muted">No quote received yet.</p><section class="digit-live-panel" aria-live="polite" aria-label="Live last digit pointer">
- <div class="digit-live-heading"><strong>LIVE DIGIT TRACKER</strong><span id="digit-live-status">WAITING FOR TICK</span></div>
+ <div class="digit-live-heading"><strong>LIVE DIGIT TRACKER</strong><span id="digit-live-status">WAITING FOR TICK</span></div><p class="muted" id="digit-selected-marker" aria-live="polite">SELECTED TARGET: 5</p>
  <div class="digit-track" id="digit-track"><span class="digit-pointer" id="digit-pointer" aria-hidden="true">▼</span>
   <div class="digit-track-numbers" id="digit-track-numbers"><span class="digit-track-number" data-digit="0">0</span><span class="digit-track-number" data-digit="1">1</span><span class="digit-track-number" data-digit="2">2</span><span class="digit-track-number" data-digit="3">3</span><span class="digit-track-number" data-digit="4">4</span><span class="digit-track-number" data-digit="5">5</span><span class="digit-track-number" data-digit="6">6</span><span class="digit-track-number" data-digit="7">7</span><span class="digit-track-number" data-digit="8">8</span><span class="digit-track-number" data-digit="9">9</span></div>
  </div>
@@ -413,6 +413,32 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    }catch(error){out.textContent=error.message}
  });
 
+ function updateSelectedDigitMarker(){
+   const researchInput=document.getElementById('research-digit');
+   const proposalInput=document.getElementById('proposal-digit');
+   const marker=document.getElementById('digit-selected-marker');
+   const selectedContract=style.value;
+   const digitRequired=digitContracts.has(selectedContract);
+   const raw=researchInput.value;
+   const digit=Number(raw);
+   const valid=raw!==''&&Number.isInteger(digit)&&digit>=0&&digit<=9;
+   document.querySelectorAll('.digit-track-number').forEach(node=>{
+    node.classList.toggle('selected-target',digitRequired&&valid&&Number(node.dataset.digit)===digit);
+   });
+   if(marker){
+    marker.textContent=digitRequired
+      ?(valid?'SELECTED TARGET: '+digit+' · '+(catalog.digital.styles.find(item=>item[0]===selectedContract)?.[1]||selectedContract):'SELECT A TARGET DIGIT (0–9)')
+      :'TARGET NOT USED BY '+(catalog.digital.styles.find(item=>item[0]===selectedContract)?.[1]||selectedContract);
+   }
+   if(proposalInput.value!==raw)proposalInput.value=raw;
+ }
+ document.getElementById('research-digit').addEventListener('input',updateSelectedDigitMarker);
+ document.getElementById('proposal-digit').addEventListener('input',()=>{
+  document.getElementById('research-digit').value=document.getElementById('proposal-digit').value;
+  updateSelectedDigitMarker();
+ });
+ style.addEventListener('change',updateSelectedDigitMarker);
+ updateSelectedDigitMarker();
  function updateLiveDigitPointer(rawQuote, precision){
    const pointer=document.getElementById('digit-pointer');
    const current=document.getElementById('digit-live-current');
