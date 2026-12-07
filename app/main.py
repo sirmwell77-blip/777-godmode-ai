@@ -1755,7 +1755,7 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
     """Run a read-only chronological holdout replay over public Deriv tick history."""
     user = require_user(request)
     with engine.connect() as c:
-        bot = c.execute(text("""SELECT market,contract,expiry_ticks,digit FROM strategy_bots
+        bot = c.execute(text("""SELECT market,contract,expiry_ticks,expiry_unit,barrier_offset,digit FROM strategy_bots
           WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
     if not bot:
         raise HTTPException(404, "Saved strategy not found.")
