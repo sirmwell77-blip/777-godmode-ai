@@ -504,6 +504,8 @@ async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, 
                         "payout":float(proposal["payout"]),"currency":currency,
                         "duration_value":int(expiry_ticks),"duration_unit":unit,
                         "duration_ticks":int(expiry_ticks) if unit=="t" else None,
+                        "spot":proposal.get("spot"),"spot_time":proposal.get("spot_time"),
+                        "date_start":proposal.get("date_start"),"date_expiry":proposal.get("date_expiry"),
                         "barrier":request.get("barrier")}
     raise RuntimeError("Deriv did not return a price proposal before timeout.")
 
@@ -660,9 +662,14 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                         bot["stake"],bot["currency"],bot.get("digit"),
                         bot.get("expiry_unit","t"),bot.get("barrier_offset",0))
                     unit=bot.get("expiry_unit","t")
-                    position={"quote":quote_text,"epoch":epoch,"remaining":int(bot["expiry_ticks"]),
-                              "target_epoch":epoch+int(bot["expiry_ticks"])*{"s":1,"m":60,"h":3600,"d":86400}.get(unit,0),
-                              "expiry_unit":unit,"pip_size":pip_size,"proposal":proposal}
+                    time_based=unit!="t"
+                    entry_quote=str(proposal.get("spot") if time_based and proposal.get("spot") is not None else quote_text)
+                    entry_epoch=int(proposal.get("spot_time") or epoch) if time_based else epoch
+                    fallback_expiry=entry_epoch+int(bot["expiry_ticks"])*{"s":1,"m":60,"h":3600,"d":86400}.get(unit,0)
+                    target_epoch=int(proposal.get("date_expiry") or fallback_expiry) if time_based else None
+                    position={"quote":entry_quote,"epoch":entry_epoch,"remaining":int(bot["expiry_ticks"]),
+                              "target_epoch":target_epoch,"expiry_unit":unit,
+                              "pip_size":pip_size,"proposal":proposal}
                     continue
                 if position["expiry_unit"]=="t":
                     position["remaining"]-=1
