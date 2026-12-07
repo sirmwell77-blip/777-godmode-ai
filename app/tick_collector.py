@@ -125,3 +125,31 @@ async def run_public_tick_collector(database_engine, symbol, on_event=None):
             except Exception:
                 logger.exception("Could not persist final tick batch for %s",symbol)
         emit({"type":"stopped"})
+
+
+def assess_tick_quality(ticks):
+    """Summarize archive integrity without claiming statistical independence."""
+    if not ticks:
+        return {"status":"EMPTY","detail":"No ticks in batch.","duplicate_pairs":0,
+                "max_gap_seconds":0,"gap_count":0}
+    duplicate_pairs=0
+    gaps=[]
+    previous=None
+    for row in ticks:
+        current=(int(row["epoch"]),str(row["quote"]))
+        if current==previous:
+            duplicate_pairs+=1
+        if previous is not None:
+            gap=current[0]-previous[0]
+            if gap>1:
+                gaps.append(gap)
+        previous=current
+    max_gap=max(gaps,default=0)
+    warnings=[]
+    if duplicate_pairs:
+        warnings.append(f"{duplicate_pairs} adjacent identical tick rows")
+    if gaps:
+        warnings.append(f"{len(gaps)} timestamp gaps; largest {max_gap}s")
+    return {"status":"CHECK" if warnings else "OK",
+            "detail":"; ".join(warnings) if warnings else "No adjacent duplicate pairs or timestamp gaps detected.",
+            "duplicate_pairs":duplicate_pairs,"max_gap_seconds":max_gap,"gap_count":len(gaps)}
