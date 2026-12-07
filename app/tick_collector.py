@@ -72,13 +72,15 @@ async def run_public_tick_collector(database_engine, symbol):
                         current_pip_size = pip_size
                         row = {"quote": str(quote), "epoch": epoch}
                         if buffer and epoch < buffer[-1]["epoch"]:
-                            raise RuntimeError("Deriv tick stream moved backwards in time")
+                            # Ignore stale ticks replayed after a reconnect; never reorder archive rows.
+                            continue
                         if len(buffer) >= BATCH_SIZE:
                             batch, remainder = complete_batch_prefix(buffer, epoch)
                             if batch:
                                 persist_batch(database_engine, symbol, batch, current_pip_size)
                                 buffer = remainder
                         buffer.append(row)
+                    await asyncio.sleep(reconnect_delay)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
