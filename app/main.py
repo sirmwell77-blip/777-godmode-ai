@@ -71,7 +71,7 @@ def db_init():
                 c.execute(text(f"ALTER TABLE bot_paper_rounds ADD COLUMN {column} {definition}"))
         create_tick_archive_tables(c, id_type)
         c.execute(text("""CREATE TABLE IF NOT EXISTS tick_collector_subscriptions (
-          id INTEGER PRIMARY KEY,
+          id {id_type},
           user_id INTEGER NOT NULL,
           bot_id INTEGER NOT NULL,
           symbol TEXT NOT NULL,
