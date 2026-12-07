@@ -320,5 +320,5 @@ class DigitProbabilityValidationTests(unittest.TestCase):
     def test_probability_validation_requires_large_enough_history(self):
         from app.research import backtest_digit_probability_validation
         ticks=[{"epoch":i,"quote":"100.01"} for i in range(200)]
-        with self.assertRaisesRegex(ValueError,"At least 600"):
+        with self.assertRaisesRegex(ValueError,"At least 500"):
             backtest_digit_probability_validation("TEST",ticks,"DIGITODD",1,pip_size=2)
