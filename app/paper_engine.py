@@ -119,6 +119,8 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
         raise ValueError("Barrier offset must be a finite number.")
     if not offset.is_finite() or abs(offset)>Decimal("1000000000"):
         raise ValueError("Barrier offset must be finite and within safe numeric bounds.")
+    if contract_type in {"HIGHER","LOWER"} and offset == 0:
+        raise ValueError("HIGHER/LOWER contracts require a non-zero barrier offset.")
     if not isinstance(raw_ticks,list) or len(raw_ticks)>5000:
         raise ValueError("Supply between 1 and 5000 historical ticks.")
     ticks=[]; previous=-math.inf
