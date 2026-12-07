@@ -1,4 +1,4 @@
-import os, secrets, hashlib, base64, urllib.parse, time, logging, re, asyncio
+import os, secrets, hashlib, base64, urllib.parse, time, logging, re, asyncio, json
 from datetime import datetime, timezone
 from typing import Optional
 import httpx
@@ -11,6 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_higher_lower_strategy
+from app.paper_engine import evaluate_contract
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -54,10 +55,23 @@ def db_init():
         bot_columns = {col["name"] for col in inspect(engine).get_columns("strategy_bots")}
         if "take_profit_stakes" not in bot_columns:
             c.execute(text("ALTER TABLE strategy_bots ADD COLUMN take_profit_stakes REAL NOT NULL DEFAULT 3"))
+        c.execute(text(f"""CREATE TABLE IF NOT EXISTS bot_paper_rounds (
+          id {id_type}, user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL,
+          session_id INTEGER NOT NULL, round_number INTEGER NOT NULL,
+          entry_quote TEXT NOT NULL, exit_quote TEXT NOT NULL,
+          entry_epoch INTEGER NOT NULL, exit_epoch INTEGER NOT NULL,
+          outcome TEXT NOT NULL, result_r REAL NOT NULL, created_at TEXT NOT NULL)"""))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
           id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
           created_at TEXT NOT NULL)"""))
 db_init()
+PAPER_TASKS = {}
+
+# A process restart cannot safely resume an in-memory market stream.
+with engine.begin() as _c:
+    _c.execute(text("""UPDATE bot_sessions SET status='PAUSED',
+      stop_reason='Server restarted; restart the paper session to reconnect the feed',
+      updated_at=:t WHERE status IN ('RUNNING_FEED','ARMED_WAITING_FOR_FEED')"""), {"t": datetime.now(timezone.utc).isoformat()})
 
 def fernet():
     secret = os.getenv("TOKEN_ENCRYPTION_KEY")
@@ -171,6 +185,120 @@ def save_bot(request: Request, payload: dict):
     return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
+async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
+    """Consume public Deriv ticks and record normalized paper outcomes only."""
+    key = (user_id, bot_id)
+    try:
+        with engine.connect() as c:
+            bot = c.execute(text("""SELECT market,contract,expiry_ticks,stake,
+              max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,digit
+              FROM strategy_bots WHERE id=:b AND user_id=:u"""),
+              {"b":bot_id,"u":user_id}).mappings().first()
+        if not bot:
+            return
+        contract = bot["contract"]
+        if contract not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+            with engine.begin() as c:
+                c.execute(text("""UPDATE bot_sessions SET status='STOPPED',
+                  stop_reason='This contract needs a direction or contract-specific runner',
+                  updated_at=:t WHERE id=:id AND user_id=:u"""),
+                  {"t":now(),"id":session_id,"u":user_id})
+            return
+        with engine.begin() as c:
+            c.execute(text("""UPDATE bot_sessions SET status='RUNNING_FEED',
+              stop_reason=NULL,updated_at=:t WHERE id=:id AND user_id=:u
+              AND status IN ('ARMED_WAITING_FOR_FEED','PAUSED')"""),
+              {"t":now(),"id":session_id,"u":user_id})
+        uri = "wss://api.derivws.com/trading/v1/options/ws/public"
+        async with websockets.connect(uri, open_timeout=12, close_timeout=3,
+                                      ping_interval=20, max_size=2**20) as ws:
+            await ws.send(json.dumps({"ticks":bot["market"],"subscribe":1}))
+            position = None
+            async for raw in ws:
+                message = json.loads(raw)
+                if message.get("error"):
+                    raise RuntimeError(str(message["error"].get("message","Deriv feed error"))[:180])
+                tick = message.get("tick")
+                if not isinstance(tick,dict):
+                    continue
+                if tick.get("symbol") and tick["symbol"] != bot["market"]:
+                    continue
+                quote = tick.get("quote")
+                epoch = tick.get("epoch")
+                pip_size = tick.get("pip_size")
+                if quote is None or epoch is None or pip_size is None:
+                    continue
+                try:
+                    epoch = int(epoch)
+                    pip_size = int(pip_size)
+                    quote_text = str(quote)
+                    # Validate tick precision and quote before using the feed.
+                    from app.paper_engine import last_digit
+                    last_digit(quote_text,pip_size)
+                except (TypeError,ValueError):
+                    continue
+                with engine.connect() as c:
+                    status_row = c.execute(text("""SELECT status FROM bot_sessions
+                      WHERE id=:id AND user_id=:u"""),{"id":session_id,"u":user_id}).first()
+                if not status_row or status_row[0] != "RUNNING_FEED":
+                    break
+                if position is None:
+                    position = {"quote":quote_text,"epoch":epoch,"remaining":int(bot["expiry_ticks"]),
+                                "pip_size":pip_size}
+                    continue
+                position["remaining"] -= 1
+                if position["remaining"] > 0:
+                    continue
+                result = evaluate_contract(contract,position["quote"],quote_text,
+                                           target_digit=bot["digit"],pip_size=pip_size)
+                stamp = now()
+                with engine.begin() as c:
+                    current = c.execute(text("""SELECT status,rounds_completed,realized_pnl
+                      FROM bot_sessions WHERE id=:id AND user_id=:u"""),
+                      {"id":session_id,"u":user_id}).first()
+                    if not current or current[0] != "RUNNING_FEED":
+                        break
+                    rounds = int(current[1] or 0) + 1
+                    total_r = float(current[2] or 0) + float(result["result_r"])
+                    stop_reason = None
+                    if total_r >= float(bot["take_profit_stakes"]):
+                        stop_reason = "Take-profit reached in normalized R outcome units"
+                    elif total_r <= -float(bot["max_session_loss_stakes"]):
+                        stop_reason = "Session loss limit reached in normalized R outcome units"
+                    elif rounds >= int(bot["max_consecutive_rounds"]):
+                        stop_reason = "Maximum paper rounds reached"
+                    status = "STOPPED" if stop_reason else "RUNNING_FEED"
+                    c.execute(text("""INSERT INTO bot_paper_rounds
+                      (user_id,bot_id,session_id,round_number,entry_quote,exit_quote,
+                       entry_epoch,exit_epoch,outcome,result_r,created_at)
+                      VALUES(:u,:b,:s,:n,:eq,:xq,:ee,:xe,:o,:r,:t)"""),
+                      {"u":user_id,"b":bot_id,"s":session_id,"n":rounds,
+                       "eq":position["quote"],"xq":quote_text,"ee":position["epoch"],
+                       "xe":epoch,"o":result["outcome"],"r":result["result_r"],"t":stamp})
+                    c.execute(text("""UPDATE bot_sessions SET status=:st,rounds_completed=:n,
+                      realized_pnl=:p,stop_reason=:why,updated_at=:t
+                      WHERE id=:id AND user_id=:u"""),
+                      {"st":status,"n":rounds,"p":total_r,"why":stop_reason,
+                       "t":stamp,"id":session_id,"u":user_id})
+                if stop_reason:
+                    break
+                position = None
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.info("Paper bot %s feed paused: %s",bot_id,type(exc).__name__)
+        with engine.begin() as c:
+            c.execute(text("""UPDATE bot_sessions SET status='PAUSED',
+              stop_reason=:r,updated_at=:t WHERE id=:id AND user_id=:u
+              AND status='RUNNING_FEED'"""),
+              {"r":"Public feed disconnected or unavailable; restart to resume",
+               "t":now(),"id":session_id,"u":user_id})
+    finally:
+        task = PAPER_TASKS.get(key)
+        if task is asyncio.current_task():
+            PAPER_TASKS.pop(key,None)
+
+
 @app.get("/api/bots/{bot_id}/paper-session")
 def get_bot_paper_session(request: Request, bot_id: int):
     user = require_user(request)
@@ -178,50 +306,75 @@ def get_bot_paper_session(request: Request, bot_id: int):
         owned = c.execute(text("SELECT id FROM strategy_bots WHERE id=:b AND user_id=:u"),
                           {"b":bot_id,"u":user["id"]}).first()
         if not owned:
-            raise HTTPException(404, "Strategy not found.")
+            raise HTTPException(404,"Strategy not found.")
         row = c.execute(text("""SELECT id,status,rounds_completed,realized_pnl,stop_reason,
           started_at,updated_at FROM bot_sessions WHERE bot_id=:b AND user_id=:u
-          ORDER BY id DESC LIMIT 1"""), {"b":bot_id,"u":user["id"]}).mappings().first()
-    return {"session":dict(row) if row else None,"execution_enabled":False,
-            "mode":"paper_control_only","message":"Session controls do not execute trades or simulate results."}
+          ORDER BY id DESC LIMIT 1"""),{"b":bot_id,"u":user["id"]}).mappings().first()
+        rounds = []
+        if row:
+            rounds = [dict(x) for x in c.execute(text("""SELECT round_number,entry_quote,
+              exit_quote,entry_epoch,exit_epoch,outcome,result_r FROM bot_paper_rounds
+              WHERE session_id=:s AND user_id=:u ORDER BY round_number DESC LIMIT 20"""),
+              {"s":row["id"],"u":user["id"]}).mappings().all()]
+    session = dict(row) if row else None
+    return {"session":session,"rounds":rounds,"execution_enabled":False,
+            "mode":"paper_tick_replay","result_unit":"R (normalized outcome unit, not currency or Deriv payout)",
+            "message":"Paper outcomes use +1R for a win and -1R for a loss. This is not payout-aware and does not estimate cash P/L."}
+
 
 @app.post("/api/bots/{bot_id}/paper-session")
-def control_bot_paper_session(request: Request, bot_id: int, payload: dict):
+async def control_bot_paper_session(request: Request, bot_id: int, payload: dict):
     user = require_user(request)
     action = payload.get("action")
     if action not in {"start","pause","stop"}:
-        raise HTTPException(400, "Action must be start, pause or stop.")
+        raise HTTPException(400,"Action must be start, pause or stop.")
+    key = (user["id"],bot_id)
     stamp = now()
     with engine.begin() as c:
-        bot = c.execute(text("SELECT id FROM strategy_bots WHERE id=:b AND user_id=:u"),
-                        {"b":bot_id,"u":user["id"]}).first()
+        bot = c.execute(text("""SELECT contract FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""),{"b":bot_id,"u":user["id"]}).first()
         if not bot:
-            raise HTTPException(404, "Strategy not found.")
+            raise HTTPException(404,"Strategy not found.")
+        if action == "start" and bot[0] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+            raise HTTPException(422,"This paper runner needs a configured direction; choose Higher, Lower or a digit contract.")
         row = c.execute(text("""SELECT id,status FROM bot_sessions WHERE bot_id=:b AND user_id=:u
-          ORDER BY id DESC LIMIT 1"""), {"b":bot_id,"u":user["id"]}).first()
+          ORDER BY id DESC LIMIT 1"""),{"b":bot_id,"u":user["id"]}).first()
         if action == "start":
+            active = PAPER_TASKS.get(key)
+            if active and not active.done():
+                raise HTTPException(409,"This paper session is already connected to the market feed.")
             if row and row[1] in {"ARMED_WAITING_FOR_FEED","PAUSED"}:
                 c.execute(text("""UPDATE bot_sessions SET status='ARMED_WAITING_FOR_FEED',
                   updated_at=:t,stop_reason=NULL WHERE id=:id AND user_id=:u"""),
                   {"t":stamp,"id":row[0],"u":user["id"]})
                 session_id = row[0]
             else:
-                ins = "INSERT INTO bot_sessions(user_id,bot_id,status,started_at,updated_at) VALUES(:u,:b,'ARMED_WAITING_FOR_FEED',:t,:t)"
+                ins = """INSERT INTO bot_sessions(user_id,bot_id,status,started_at,updated_at)
+                  VALUES(:u,:b,'ARMED_WAITING_FOR_FEED',:t,:t)"""
                 if engine.dialect.name == "postgresql":
                     ins += " RETURNING id"
-                result = c.execute(text(ins), {"u":user["id"],"b":bot_id,"t":stamp})
+                result = c.execute(text(ins),{"u":user["id"],"b":bot_id,"t":stamp})
                 session_id = result.scalar_one() if engine.dialect.name == "postgresql" else result.lastrowid
         else:
             if not row:
-                raise HTTPException(409, "Start a paper session first.")
+                raise HTTPException(409,"Start a paper session first.")
             next_status = "PAUSED" if action == "pause" else "STOPPED"
-            c.execute(text("UPDATE bot_sessions SET status=:s,updated_at=:t,stop_reason=:r WHERE id=:id AND user_id=:u"),
-                      {"s":next_status,"t":stamp,"r":"User stopped session" if action=="stop" else None,
-                       "id":row[0],"u":user["id"]})
+            c.execute(text("""UPDATE bot_sessions SET status=:s,updated_at=:t,stop_reason=:r
+              WHERE id=:id AND user_id=:u"""),
+              {"s":next_status,"t":stamp,"r":"User stopped session" if action=="stop" else None,
+               "id":row[0],"u":user["id"]})
             session_id = row[0]
-    return {"session_id":session_id,"status":"ARMED_WAITING_FOR_FEED" if action=="start" else ("PAUSED" if action=="pause" else "STOPPED"),
-            "execution_enabled":False,"mode":"paper_control_only",
-            "message":"Control state updated. No market decisions, simulated trades or broker orders are being run."}
+    if action == "start":
+        task = asyncio.create_task(run_paper_bot(user["id"],bot_id,session_id))
+        PAPER_TASKS[key] = task
+        return {"session_id":session_id,"status":"CONNECTING_FEED","execution_enabled":False,
+                "mode":"paper_tick_replay","message":"Connecting to public Deriv ticks. No orders will be sent."}
+    task = PAPER_TASKS.get(key)
+    if task and not task.done():
+        task.cancel()
+    return {"session_id":session_id,"status":"PAUSED" if action=="pause" else "STOPPED",
+            "execution_enabled":False,"mode":"paper_tick_replay",
+            "message":"Paper feed control updated. No broker order was sent."}
 
 @app.delete("/api/bots/{bot_id}")
 def delete_bot(request: Request, bot_id: int):
