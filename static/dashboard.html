@@ -533,7 +533,7 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      currentShort.textContent=data.model_note||'Contract diagnostics completed; review the detailed evidence.';
      const evidence=Array.isArray(data.evidence)&&data.evidence.length?data.evidence.join(' | '):'No additional contract-specific evidence was returned.';
      currentDetail.textContent=[
-       'Market: '+symbol,'Contract: '+label+' ('+contract),'Expiry: '+expiry+' ticks',
+       'Market: '+symbol,'Contract: '+label+' ('+contract+')','Expiry: '+expiry+' ticks',
        'Latest observed quote: '+(Number.isFinite(latestQuote)?latestQuote:'not available'),
        'Completed candles: '+snapshot.length,'Ticks in diagnostic sample: '+(data.ticks_available??ticks.length),
        'Signal: '+(data.signal||'NO TRADE'),'Evidence confidence: '+(data.evidence_confidence??'not scored'),
