@@ -145,7 +145,7 @@ def save_bot(request: Request, payload: dict):
         digit = int(payload.get("digit"))
         take_profit = float(payload.get("take_profit_stakes", 3))
     except (TypeError, ValueError):
-        raise HTTPException(400, "Expiry, stake, risk limits and digit must be valid numbers.")
+        raise HTTPException(400, "Expiry, stake, risk limits, take-profit and digit must be valid numbers.")
     if expiry not in {1, 2, 3, 5, 10, 15, 20, 30}:
         raise HTTPException(400, "Expiry must be one of the supported tick intervals.")
     if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
