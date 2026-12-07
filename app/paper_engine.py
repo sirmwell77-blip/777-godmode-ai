@@ -61,3 +61,17 @@ def session_stop_reason(total_r, rounds_completed, loss_limit_r, take_profit_r, 
     if rounds >= int(max_rounds):
         return "Maximum paper rounds reached"
     return None
+
+
+def payout_aware_result(outcome, ask_price, payout, stake):
+    """Calculate hypothetical net result from a proposal snapshot."""
+    try:
+        ask, paid, amount = Decimal(str(ask_price)), Decimal(str(payout)), Decimal(str(stake))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Proposal prices and stake must be valid numbers.")
+    if not all(x.is_finite() for x in (ask,paid,amount)) or ask<=0 or paid<0 or amount<=0 or paid<ask:
+        raise ValueError("Proposal prices and stake are outside valid bounds.")
+    if outcome not in {"WIN","LOSS"}:
+        raise ValueError("Outcome must be WIN or LOSS.")
+    net=paid-ask if outcome=="WIN" else -ask
+    return {"net_profit":float(net),"result_r":float(net/amount)}
