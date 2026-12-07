@@ -6,3 +6,4 @@ cryptography>=43,<46
 python-multipart>=0.0.9
 itsdangerous>=2.2,<3
 psycopg[binary]>=3.2,<4
+websockets>=13,<15
