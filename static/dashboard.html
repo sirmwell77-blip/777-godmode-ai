@@ -118,11 +118,72 @@
   });
  }
  style.addEventListener('change',()=>{renderQuickContracts();try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
- product.addEventListener('change',renderQuickContracts);
+ product.addEventListener('change',()=>{render();renderQuickContracts();syncFields();syncScannerFromQuote();});
  renderQuickContracts();
  const productRender=render;
- render=function(){productRender();syncFields()};
+ render=function(){productRender();syncFields();syncScannerFromQuote()};
  render();
+ function syncScannerFromQuote(){
+  const digital=product.value==='digital';
+  const duration=document.getElementById('proposal-duration');
+  const unit=document.getElementById('proposal-unit');
+  const expiry=document.getElementById('research-expiry-ticks');
+  if(digital){
+   // Digital Options research and proposal must use the same tick expiry.
+   unit.value='t';
+   const n=Math.max(1,Math.min(365,Math.floor(Number(duration.value)||5)));
+   duration.value=String(n);
+   let option=[...expiry.options].find(o=>Number(o.value)===n);
+   if(!option){option=document.createElement('option');option.value=String(n);option.textContent=n+' ticks';expiry.add(option)}
+   expiry.value=String(n);
+  }
+  const contract=style.value;
+  if(digitContracts.has(contract)){
+   const digit=document.getElementById('proposal-digit').value;
+   if(digit!=='')document.getElementById('research-digit').value=digit;
+  }
+  const spotText=document.getElementById('quote-price').textContent.replace(/,/g,'');
+  const spot=Number(spotText);
+  const toAbsoluteBarrier=(raw)=>{
+   const value=String(raw||'').trim();
+   if(!value)return null;
+   const n=Number(value);
+   if(!Number.isFinite(n))return null;
+   return /^[+-]/.test(value)&&Number.isFinite(spot)?spot+n:n;
+  };
+  if(singleBarrierContracts.has(contract)){
+   const value=toAbsoluteBarrier(document.getElementById('proposal-barrier').value);
+   if(value!==null)document.getElementById('research-barrier').value=String(value);
+  }else if(doubleBarrierContracts.has(contract)){
+   const low=toAbsoluteBarrier(document.getElementById('proposal-barrier-low').value);
+   const high=toAbsoluteBarrier(document.getElementById('proposal-barrier-high').value);
+   if(low!==null)document.getElementById('research-barrier').value=String(low);
+   if(high!==null)document.getElementById('research-barrier2').value=String(high);
+  }
+  const market=document.getElementById('market-symbol');
+  const selectedLabel=catalog[product.value].styles.find(item=>item[0]===contract)?.[1]||contract;
+  const context=document.getElementById('current-analysis-context');
+  if(context)context.textContent='CONNECTED SETUP · '+product.options[product.selectedIndex].text+' · '+selectedLabel+' · '+(market.value||'waiting for market')+(digital?' · '+expiry.value+' tick expiry':'')+'. Quote builder and scanner share this selection.';
+  const marker=document.getElementById('current-analysis-marker');
+  if(marker)marker.textContent='SELECTED SETUP · '+selectedLabel+' · '+(market.value||'waiting for market')+(digital?' · '+expiry.value+' ticks':'')+'. Research output is separate from the live quote; no order is placed.';
+  if(typeof updateSelectedDigitMarker==='function')updateSelectedDigitMarker();
+ }
+ document.getElementById('proposal-duration').addEventListener('input',syncScannerFromQuote);
+ document.getElementById('proposal-unit').addEventListener('change',()=>{if(product.value==='digital')document.getElementById('proposal-unit').value='t';syncScannerFromQuote()});
+ document.getElementById('research-expiry-ticks').addEventListener('change',()=>{
+  if(product.value==='digital'){document.getElementById('proposal-duration').value=document.getElementById('research-expiry-ticks').value;document.getElementById('proposal-unit').value='t'}
+  syncScannerFromQuote();
+ });
+ ['proposal-digit','proposal-barrier','proposal-barrier-low','proposal-barrier-high'].forEach(id=>{
+  document.getElementById(id).addEventListener('input',syncScannerFromQuote);
+ });
+ ['research-barrier','research-barrier2'].forEach(id=>{
+  document.getElementById(id).addEventListener('input',()=>{
+   const target=id==='research-barrier'?(singleBarrierContracts.has(style.value)?'proposal-barrier':'proposal-barrier-low'):'proposal-barrier-high';
+   document.getElementById(target).value=document.getElementById(id).value;
+  });
+ });
+ document.getElementById('market-symbol').addEventListener('change',syncScannerFromQuote);
  async function requestProposal(){
   const output=document.getElementById('proposal-result'), market=document.getElementById('market-symbol');
   const symbol=market&&market.value, amount=Number(document.getElementById('proposal-amount').value);
@@ -229,6 +290,7 @@
   }catch(e){finish();output.textContent='Proposal request failed: '+e.message}
  }
  document.getElementById('get-proposal').addEventListener('click',requestProposal);
+ syncScannerFromQuote();
  product.addEventListener('change',()=>{render();updateResearchCount()});
  style.addEventListener('change',()=>{try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
 })();
