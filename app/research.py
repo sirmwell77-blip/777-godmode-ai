@@ -981,3 +981,159 @@ def backtest_higher_lower_strategy(symbol: str, raw_ticks: Any, contract_type: s
             "A detected edge requires repeated walk-forward and multi-session validation; it is not a future win probability."
         ]
     }
+
+
+
+def backtest_digit_archive_sessions(symbol: str, collections: Any,
+                                    contract_type: str, expiry_ticks: int,
+                                    digit: int | None = None,
+                                    pip_size: int = 2) -> dict[str, Any]:
+    """Expanding validation across archived, non-overlapping capture windows.
+
+    Each capture is a time window, not proof of an independent market session.
+    A test window is scored only against transitions from earlier accepted
+    captures. Every capture is kept intact; overlaps are excluded explicitly.
+    """
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
+        raise ValueError("A valid market symbol is required.")
+    if contract_type not in DIGIT_CONTRACT_TYPES:
+        raise ValueError("Archive validation currently supports digit contracts only.")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size, int) or isinstance(pip_size, bool) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    if contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER"}:
+        if not isinstance(digit, int) or isinstance(digit, bool) or not 0 <= digit <= 9:
+            raise ValueError("Select a digit or digit barrier from 0 to 9.")
+    if not isinstance(collections, list):
+        raise ValueError("Archived collections must be supplied as a list.")
+
+    from collections import Counter, defaultdict
+    candidates = []
+    excluded = []
+    seen_ids = set()
+    for item in collections:
+        if not isinstance(item, dict):
+            excluded.append({"id": None, "reason": "invalid collection metadata"})
+            continue
+        cid = item.get("id")
+        if cid in seen_ids:
+            excluded.append({"id": cid, "reason": "duplicate collection id"})
+            continue
+        seen_ids.add(cid)
+        if item.get("symbol") != symbol or item.get("pip_size") != pip_size:
+            excluded.append({"id": cid, "reason": "market or pip precision mismatch"})
+            continue
+        ticks = _validated_digit_ticks(item.get("ticks"), pip_size)
+        if len(ticks) < max(100, expiry_ticks + 2):
+            excluded.append({"id": cid, "reason": "too few ticks for a test window"})
+            continue
+        start_epoch, end_epoch = ticks[0]["epoch"], ticks[-1]["epoch"]
+        if item.get("start_epoch") is not None and float(item["start_epoch"]) != start_epoch:
+            excluded.append({"id": cid, "reason": "metadata start time does not match stored ticks"})
+            continue
+        if item.get("end_epoch") is not None and float(item["end_epoch"]) != end_epoch:
+            excluded.append({"id": cid, "reason": "metadata end time does not match stored ticks"})
+            continue
+        candidates.append({"id": cid, "start_epoch": start_epoch, "end_epoch": end_epoch,
+                           "ticks": ticks, "tick_count": len(ticks)})
+
+    candidates.sort(key=lambda row: (row["start_epoch"], row["end_epoch"], str(row["id"])))
+    accepted = []
+    last_end = -math.inf
+    for item in candidates:
+        if item["start_epoch"] <= last_end:
+            excluded.append({"id": item["id"], "reason": "overlaps an earlier accepted capture"})
+            continue
+        accepted.append(item)
+        last_end = item["end_epoch"]
+
+    training_context = defaultdict(Counter)
+    training_baseline = Counter()
+    sessions = []
+    pooled_wins = pooled_losses = 0
+    for item in accepted:
+        digits = [row["digit"] for row in item["ticks"]]
+        windows = list(range(0, len(digits) - expiry_ticks, expiry_ticks + 1))
+        baseline_n = sum(training_baseline.values())
+        baseline_wins = sum(n for value, n in training_baseline.items()
+                            if _digit_event(contract_type, value, digit))
+        baseline_ci = _wilson_interval(baseline_wins, baseline_n)
+        wins = losses = skipped = insufficient = no_edge = 0
+        if baseline_n < 100 or baseline_ci is None:
+            reason = "insufficient earlier-session training baseline"
+            skipped = len(windows)
+            insufficient = len(windows)
+        else:
+            reason = None
+            for index in windows:
+                context = training_context.get(digits[index], {})
+                context_n = sum(context.values())
+                if context_n < 40:
+                    skipped += 1
+                    insufficient += 1
+                    continue
+                context_wins = sum(n for value, n in context.items()
+                                   if _digit_event(contract_type, value, digit))
+                context_ci = _wilson_interval(context_wins, context_n)
+                if context_ci is None or context_ci[0] <= baseline_ci[1] + 0.02:
+                    skipped += 1
+                    no_edge += 1
+                    continue
+                if _digit_event(contract_type, digits[index + expiry_ticks], digit):
+                    wins += 1
+                else:
+                    losses += 1
+        signals = wins + losses
+        pooled_wins += wins
+        pooled_losses += losses
+        sessions.append({
+            "collection_id": item["id"], "start_epoch": item["start_epoch"],
+            "end_epoch": item["end_epoch"], "test_ticks": item["tick_count"],
+            "training_capture_count": sum(1 for prior in accepted if prior["end_epoch"] < item["start_epoch"]),
+            "training_transitions": baseline_n, "evaluation_windows": len(windows),
+            "qualified_signals": signals, "skipped_windows": skipped,
+            "wins": wins, "losses": losses,
+            "historical_rate_percent": round(100*wins/signals, 2) if signals >= 100 else None,
+            "skip_reasons": {"insufficient_training_context": insufficient,
+                             "training_filter_found_no_edge": no_edge},
+            "status": reason or ("SCORED" if signals else "NO QUALIFYING SIGNALS"),
+        })
+        # Add transitions from this capture only after scoring it, so no future leakage.
+        local_context, local_baseline = _digit_transition_counts(digits, expiry_ticks, len(digits))
+        for start_digit, outcomes in local_context.items():
+            training_context[start_digit].update(outcomes)
+        training_baseline.update(local_baseline)
+
+    total_signals = pooled_wins + pooled_losses
+    pooled_rate = round(100 * pooled_wins / total_signals, 2) if total_signals >= 100 else None
+    scored_sessions = sum(1 for row in sessions if row["qualified_signals"] > 0)
+    return {
+        "symbol": symbol, "contract_type": contract_type, "expiry_ticks": expiry_ticks,
+        "digit": digit, "method": "expanding archive validation: each capture is tested only against earlier non-overlapping captures",
+        "accepted_capture_count": len(accepted), "excluded_capture_count": len(excluded),
+        "accepted_collection_ids": [row["id"] for row in accepted],
+        "excluded_collections": excluded, "sessions": sessions,
+        "scored_session_count": scored_sessions,
+        "evaluation_windows": sum(row["evaluation_windows"] for row in sessions),
+        "qualified_signals": total_signals,
+        "skipped_windows": sum(row["skipped_windows"] for row in sessions),
+        "wins": pooled_wins, "losses": pooled_losses,
+        "historical_win_rate_percent": pooled_rate,
+        "minimum_signals_for_display": 100,
+        "signal": "NO TRADE",
+        "status": ("INSUFFICIENT ARCHIVE — NEED MORE NON-OVERLAPPING CAPTURES"
+                   if len(accepted) < 2 else
+                   ("REPEATED CAPTURE EVIDENCE — REQUIRES INDEPENDENT VALIDATION"
+                    if scored_sessions >= 2 and total_signals >= 100 else
+                    "NO REPEATED EDGE — NO TRADE")),
+        "mode": "research_only",
+        "limitations": [
+            "Archived captures are time-separated data windows, not verified independent market sessions.",
+            "Overlapping captures and mismatched market/precision captures are excluded and listed.",
+            "Each capture is scored only against earlier accepted captures; its data is added to training only afterward.",
+            "A pooled historical rate is descriptive and is hidden below 100 qualified outcomes.",
+            "No proposal payout, premium, execution, slippage, or expected value is included.",
+            "This validation never produces a trade signal; NO TRADE remains enforced."
+        ],
+    }
