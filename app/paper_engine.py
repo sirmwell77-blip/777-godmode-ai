@@ -132,3 +132,37 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
        "No entry-rule notes are interpreted or tested.",
        "No proposal payout, stake, fees, slippage or expected value is included.",
        "One holdout period does not establish a durable edge; repeated walk-forward validation is required."]}
+
+def payout_economics(ask_price, payout, stake):
+    """Derive break-even probability and hypothetical EV from one proposal snapshot.
+
+    No forecast probability is inferred here. Expected value remains unavailable
+    until an independently validated probability estimate is supplied.
+    """
+    from decimal import Decimal, InvalidOperation
+    try:
+        ask, paid, amount = Decimal(str(ask_price)), Decimal(str(payout)), Decimal(str(stake))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Proposal prices and stake must be valid numbers.")
+    if not all(x.is_finite() for x in (ask, paid, amount)) or ask <= 0 or paid <= ask or amount <= 0:
+        raise ValueError("A valid proposal requires positive stake and payout greater than ask price.")
+    break_even = ask / paid
+    win_net = paid - ask
+    loss_net = -ask
+    return {
+        "ask_price": float(ask), "payout": float(paid), "stake": float(amount),
+        "currency_break_even_probability": round(float(break_even), 8),
+        "currency_break_even_percent": round(float(break_even * 100), 4),
+        "net_profit_if_win": float(win_net), "net_profit_if_loss": float(loss_net),
+        "net_win_to_loss_ratio": round(float(win_net / ask), 8),
+        "expected_value": None, "expected_value_per_stake": None,
+        "validated_probability_available": False,
+        "status": "BREAK-EVEN THRESHOLD ONLY — FORECAST PROBABILITY NOT VALIDATED",
+        "formula": "EV = probability_of_win × payout − ask_price; break-even probability = ask_price ÷ payout",
+        "limitations": [
+            "This is one live proposal snapshot, not a historical payout series.",
+            "No independently validated forecast probability is currently available, so expected value is not calculated.",
+            "Proposal prices can change; fees, execution, slippage and real fills are not represented.",
+            "This calculation does not place or recommend a trade.",
+        ],
+    }
