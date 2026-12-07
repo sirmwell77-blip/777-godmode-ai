@@ -1,6 +1,6 @@
 import unittest
 
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, analyze_digit_contract, backtest_digit_strategy
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, analyze_digit_contract, backtest_digit_strategy, backtest_higher_lower_strategy
 
 
 def candles_from_closes(closes):
