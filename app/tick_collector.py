@@ -5,6 +5,7 @@ This module never authenticates a trading account and never sends order requests
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timezone
 
 import websockets
@@ -40,57 +41,87 @@ def persist_batch(database_engine, symbol, batch, pip_size):
         )
 
 
-async def run_public_tick_collector(database_engine, symbol):
-    """Stream one symbol, archive bounded batches, and reconnect until cancelled."""
-    buffer = []
-    current_pip_size = None
-    reconnect_delay = 2
+async def run_public_tick_collector(database_engine, symbol, on_event=None):
+    """Stream public ticks, persist bounded batches, and reconnect until cancelled."""
+    buffer=[]
+    current_pip_size=None
+    reconnect_delay=2
+    total_ticks=0
+    batches_saved=0
+    reconnects=0
+    last_progress=time.monotonic()
+
+    def emit(event):
+        if on_event:
+            try:
+                on_event(event)
+            except Exception:
+                logger.exception("Collector status callback failed for %s",symbol)
+
+    def save(batch):
+        nonlocal batches_saved
+        if not batch:
+            return None
+        quality=assess_tick_quality(batch)
+        result=persist_batch(database_engine,symbol,batch,current_pip_size)
+        batches_saved+=1
+        emit({"type":"batch_saved","at":datetime.now(timezone.utc).isoformat(),
+              "batches_saved":batches_saved,"collection_id":result["collection_id"],
+              "quality_status":quality["status"],"quality_detail":quality["detail"],
+              "tick_count":len(batch)})
+        return result
+
     try:
         while True:
             try:
-                async with websockets.connect(
-                    PUBLIC_TICK_URI, open_timeout=12, close_timeout=3,
-                    ping_interval=20, max_size=2**20
-                ) as websocket:
-                    await websocket.send(json.dumps({"ticks": symbol, "subscribe": 1}))
-                    reconnect_delay = 2
+                async with websockets.connect(PUBLIC_TICK_URI,open_timeout=12,close_timeout=3,ping_interval=20,max_size=2**20) as websocket:
+                    await websocket.send(json.dumps({"ticks":symbol,"subscribe":1}))
+                    reconnect_delay=2
+                    emit({"type":"connected"})
                     async for raw in websocket:
-                        message = json.loads(raw)
+                        message=json.loads(raw)
                         if message.get("error"):
-                            raise RuntimeError(str(message["error"].get("message", "Tick feed error"))[:180])
-                        tick = message.get("tick")
-                        if not isinstance(tick, dict):
+                            raise RuntimeError(str(message["error"].get("message","Tick feed error"))[:180])
+                        tick=message.get("tick")
+                        if not isinstance(tick,dict):
                             continue
-                        if tick.get("symbol") and tick["symbol"] != symbol:
+                        if tick.get("symbol") and tick["symbol"]!=symbol:
                             continue
-                        quote, epoch, pip_size = tick.get("quote"), tick.get("epoch"), tick.get("pip_size")
+                        quote,epoch,pip_size=tick.get("quote"),tick.get("epoch"),tick.get("pip_size")
                         if quote is None or epoch is None or pip_size is None:
                             continue
-                        epoch, pip_size = int(epoch), int(pip_size)
-                        if current_pip_size is not None and pip_size != current_pip_size:
+                        epoch,pip_size=int(epoch),int(pip_size)
+                        if current_pip_size is not None and pip_size!=current_pip_size:
                             raise RuntimeError("Market quote precision changed during collection")
-                        current_pip_size = pip_size
-                        row = {"quote": str(quote), "epoch": epoch}
-                        if buffer and epoch < buffer[-1]["epoch"]:
-                            # Ignore stale ticks replayed after a reconnect; never reorder archive rows.
+                        current_pip_size=pip_size
+                        row={"quote":str(quote),"epoch":epoch}
+                        if buffer and epoch<buffer[-1]["epoch"]:
                             continue
-                        if len(buffer) >= BATCH_SIZE:
-                            batch, remainder = complete_batch_prefix(buffer, epoch)
+                        if len(buffer)>=BATCH_SIZE:
+                            batch,remainder=complete_batch_prefix(buffer,epoch)
                             if batch:
-                                persist_batch(database_engine, symbol, batch, current_pip_size)
-                                buffer = remainder
+                                save(batch)
+                                buffer=remainder
                         buffer.append(row)
+                        total_ticks+=1
+                        if time.monotonic()-last_progress>=10:
+                            emit({"type":"tick","at":datetime.now(timezone.utc).isoformat(),"ticks_received":total_ticks})
+                            last_progress=time.monotonic()
+                    reconnects+=1
+                    emit({"type":"reconnect","reconnects":reconnects,"reason":"Feed closed; reconnecting"})
                     await asyncio.sleep(reconnect_delay)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("Public tick collector for %s reconnecting: %s", symbol, type(exc).__name__)
+                reconnects+=1
+                emit({"type":"reconnect","reconnects":reconnects,"reason":type(exc).__name__})
+                logger.warning("Public tick collector for %s reconnecting: %s",symbol,type(exc).__name__)
                 await asyncio.sleep(reconnect_delay)
-                reconnect_delay = min(reconnect_delay * 2, 30)
+                reconnect_delay=min(reconnect_delay*2,30)
     finally:
-        # Preserve the last partial capture on stop/restart/disconnect cancellation.
         if buffer and current_pip_size is not None:
             try:
-                persist_batch(database_engine, symbol, buffer, current_pip_size)
+                save(buffer)
             except Exception:
-                logger.exception("Could not persist final tick batch for %s", symbol)
+                logger.exception("Could not persist final tick batch for %s",symbol)
+        emit({"type":"stopped"})
