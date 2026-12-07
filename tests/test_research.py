@@ -226,7 +226,7 @@ class DigitWalkForwardTests(unittest.TestCase):
         self.assertEqual(result["qualified_signals"]+result["skipped_windows"],
                          result["evaluation_windows"])
         self.assertEqual(result["mode"],"research_only")
-        self.assertIn("NO TRADE",result["status"])
+        self.assertEqual(result["signal"],"NO TRADE")
         self.assertIsNone(result["historical_win_rate_percent"])
 
 
