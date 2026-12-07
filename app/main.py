@@ -231,8 +231,9 @@ def login_page(request: Request):
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard(request: Request):
+    """Compatibility route: the unified Studio is now the only trading workspace."""
     require_user(request)
-    return open(os.path.join(BASE_DIR, "static", "dashboard.html"), encoding="utf-8").read()
+    return open(os.path.join(BASE_DIR, "static", "bot-studio.html"), encoding="utf-8").read()
 
 @app.get("/bot-studio", response_class=HTMLResponse)
 def bot_studio(request: Request):
