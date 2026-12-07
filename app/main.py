@@ -522,8 +522,22 @@ def delete_bot(request: Request, bot_id: int):
     with engine.begin() as c:
         result = c.execute(text("DELETE FROM strategy_bots WHERE id=:id AND user_id=:u"),
                            {"id":bot_id,"u":user["id"]})
-    if result.rowcount == 0:
-        raise HTTPException(404, "Strategy not found.")
+        if result.rowcount == 0:
+            raise HTTPException(404, "Strategy not found.")
+        subscription = c.execute(text("""SELECT symbol FROM tick_collector_subscriptions
+          WHERE user_id=:u AND bot_id=:b AND active=1"""),{"u":user["id"],"b":bot_id}).first()
+        c.execute(text("""UPDATE tick_collector_subscriptions SET active=0,updated_at=:t
+          WHERE user_id=:u AND bot_id=:b"""),{"t":now(),"u":user["id"],"b":bot_id})
+    if subscription:
+        symbol=subscription[0]
+        with engine.connect() as c:
+            remaining=c.execute(text("""SELECT COUNT(*) FROM tick_collector_subscriptions
+              WHERE symbol=:s AND active=1"""),{"s":symbol}).scalar_one()
+        if not remaining:
+            task=TICK_COLLECTOR_TASKS.get(symbol)
+            if task and not task.done():
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
     return {"deleted": True}
 
 @app.get("/health")
