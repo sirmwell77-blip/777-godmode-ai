@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_higher_lower_strategy
-from app.paper_engine import evaluate_contract
+from app.paper_engine import evaluate_contract, session_stop_reason
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -260,13 +260,9 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                         break
                     rounds = int(current[1] or 0) + 1
                     total_r = float(current[2] or 0) + float(result["result_r"])
-                    stop_reason = None
-                    if total_r >= float(bot["take_profit_stakes"]):
-                        stop_reason = "Take-profit reached in normalized R outcome units"
-                    elif total_r <= -float(bot["max_session_loss_stakes"]):
-                        stop_reason = "Session loss limit reached in normalized R outcome units"
-                    elif rounds >= int(bot["max_consecutive_rounds"]):
-                        stop_reason = "Maximum paper rounds reached"
+                    stop_reason = session_stop_reason(
+                        total_r,rounds,bot["max_session_loss_stakes"],
+                        bot["take_profit_stakes"],bot["max_consecutive_rounds"])
                     status = "STOPPED" if stop_reason else "RUNNING_FEED"
                     c.execute(text("""INSERT INTO bot_paper_rounds
                       (user_id,bot_id,session_id,round_number,entry_quote,exit_quote,
