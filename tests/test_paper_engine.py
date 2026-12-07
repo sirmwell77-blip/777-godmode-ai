@@ -211,3 +211,21 @@ class PayoutAwareHoldoutEvaluationTests(unittest.TestCase):
         from app.paper_engine import payout_aware_holdout_evaluation
         with self.assertRaisesRegex(ValueError,"valid proposal"):
             payout_aware_holdout_evaluation({"wins":50,"losses":50},1,1,1)
+
+
+class WilsonIntervalTests(unittest.TestCase):
+    def test_wilson_interval_is_bounded_and_contains_observed_rate(self):
+        from app.paper_engine import wilson_confidence_interval_percent
+        low, high = wilson_confidence_interval_percent(60, 40)
+        self.assertLess(low, 60.0)
+        self.assertGreater(high, 60.0)
+        self.assertGreaterEqual(low, 0.0)
+        self.assertLessEqual(high, 100.0)
+
+    def test_wilson_interval_requires_valid_counts(self):
+        from app.paper_engine import wilson_confidence_interval_percent
+        self.assertIsNone(wilson_confidence_interval_percent(0, 0))
+        with self.assertRaises(ValueError):
+            wilson_confidence_interval_percent(-1, 4)
+        with self.assertRaises(ValueError):
+            wilson_confidence_interval_percent(1.5, 4)
