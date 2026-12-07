@@ -48,3 +48,16 @@ def evaluate_contract(contract_type, entry_quote, exit_quote, entry_digit=None, 
             "DIGITDIFF": digit != target,
         }[contract]
     return {"outcome": "WIN" if won else "LOSS", "result_r": 1.0 if won else -1.0}
+
+
+def session_stop_reason(total_r, rounds_completed, loss_limit_r, take_profit_r, max_rounds):
+    """Return a stop reason when a normalized paper-session boundary is reached."""
+    total = float(total_r)
+    rounds = int(rounds_completed)
+    if total >= float(take_profit_r):
+        return "Take-profit reached in normalized R outcome units"
+    if total <= -float(loss_limit_r):
+        return "Session loss limit reached in normalized R outcome units"
+    if rounds >= int(max_rounds):
+        return "Maximum paper rounds reached"
+    return None
