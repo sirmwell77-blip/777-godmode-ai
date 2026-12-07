@@ -1,6 +1,6 @@
 import unittest
 
-from app.tick_collector import complete_batch_prefix
+from app.tick_collector import complete_batch_prefix, assess_tick_quality
 
 
 class TickCollectorBatchTests(unittest.TestCase):
@@ -22,6 +22,31 @@ class TickCollectorBatchTests(unittest.TestCase):
         batch, remainder = complete_batch_prefix(rows, 5000)
         self.assertEqual(batch, [])
         self.assertEqual(remainder, rows)
+
+    def test_quality_flags_adjacent_duplicate_ticks(self):
+        result=assess_tick_quality([
+            {"epoch":1,"quote":"100.1"},
+            {"epoch":1,"quote":"100.1"},
+            {"epoch":2,"quote":"100.2"},
+        ])
+        self.assertEqual(result["status"],"CHECK")
+        self.assertEqual(result["duplicate_pairs"],1)
+
+    def test_quality_flags_timestamp_gaps(self):
+        result=assess_tick_quality([
+            {"epoch":1,"quote":"100.1"},
+            {"epoch":4,"quote":"100.2"},
+        ])
+        self.assertEqual(result["gap_count"],1)
+        self.assertEqual(result["max_gap_seconds"],3)
+
+    def test_quality_clean_batch(self):
+        result=assess_tick_quality([
+            {"epoch":1,"quote":"100.1"},
+            {"epoch":2,"quote":"100.2"},
+        ])
+        self.assertEqual(result["status"],"OK")
+        self.assertEqual(result["duplicate_pairs"],0)
 
 
 if __name__ == "__main__":
