@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_higher_lower_strategy
-from app.paper_engine import evaluate_contract, session_stop_reason
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -270,9 +270,10 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                 result=evaluate_contract(contract,position["quote"],quote_text,
                                          target_digit=bot["digit"],pip_size=pip_size)
                 pricing=position["proposal"]
-                net=(pricing["payout"]-pricing["ask_price"] if result["outcome"]=="WIN"
-                     else -pricing["ask_price"])
-                result_r=net/float(bot["stake"])
+                payout_result=payout_aware_result(result["outcome"],pricing["ask_price"],
+                                                  pricing["payout"],bot["stake"])
+                net=payout_result["net_profit"]
+                result_r=payout_result["result_r"]
                 stamp=now()
                 with engine.begin() as c:
                     current=c.execute(text("""SELECT status,rounds_completed,realized_pnl
@@ -356,7 +357,7 @@ async def control_bot_paper_session(request: Request, bot_id: int, payload: dict
             active = PAPER_TASKS.get(key)
             if active and not active.done():
                 raise HTTPException(409,"This paper session is already connected to the market feed.")
-            if row and row[1] in {"ARMED_WAITING_FOR_FEED","PAUSED"}:
+            if row and row[1] == "ARMED_WAITING_FOR_FEED":
                 c.execute(text("""UPDATE bot_sessions SET status='ARMED_WAITING_FOR_FEED',
                   updated_at=:t,stop_reason=NULL WHERE id=:id AND user_id=:u"""),
                   {"t":stamp,"id":row[0],"u":user["id"]})
