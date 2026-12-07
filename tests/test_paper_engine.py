@@ -82,3 +82,24 @@ class DirectionalHoldoutTests(unittest.TestCase):
         from app.paper_engine import backtest_bot_directional_baseline
         ticks=[{"quote":"1","epoch":2},{"quote":"2","epoch":1}]
         with self.assertRaises(ValueError): backtest_bot_directional_baseline("R_100",ticks,"CALL",1,2)
+
+class PayoutEconomicsTests(unittest.TestCase):
+    def test_break_even_probability_from_proposal(self):
+        from app.paper_engine import payout_economics
+        result=payout_economics(1.0,1.85,1.0)
+        self.assertAlmostEqual(result["currency_break_even_probability"],1/1.85)
+        self.assertAlmostEqual(result["currency_break_even_percent"],54.0541,places=3)
+        self.assertAlmostEqual(result["net_profit_if_win"],0.85)
+        self.assertAlmostEqual(result["net_profit_if_loss"],-1.0)
+
+    def test_no_unvalidated_expected_value_is_published(self):
+        from app.paper_engine import payout_economics
+        result=payout_economics(2.0,3.5,2.0)
+        self.assertIsNone(result["expected_value"])
+        self.assertFalse(result["validated_probability_available"])
+        self.assertIn("NOT VALIDATED",result["status"])
+
+    def test_invalid_or_even_money_proposal_rejected(self):
+        from app.paper_engine import payout_economics
+        for args in [(0,1.5,1),(1,1,1),(1,0,1),(1,2,0),(float("nan"),2,1)]:
+            with self.assertRaises(ValueError): payout_economics(*args)
