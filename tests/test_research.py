@@ -221,7 +221,7 @@ class DigitHoldoutDiagnosticsTests(unittest.TestCase):
         # Deterministic, varied digits; the test is about honest sample accounting,
         # not about manufacturing a profitable signal.
         ticks=[{"quote":f"100.{((i * 7 + i // 10) % 100):02d}","epoch":i} for i in range(1200)]
-        result=backtest_digit_strategy("1HZ100V",ticks,"DIGITOVER",5,5,3)
+        result=backtest_digit_strategy("1HZ100V",ticks,"DIGITOVER",5,5,2)
         self.assertEqual(result["holdout_windows"],
                          len(range(result["training_ticks"],len(ticks)-5,6)))
         self.assertEqual(result["qualified_signals"],result["signals_tested"])
