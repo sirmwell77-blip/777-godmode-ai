@@ -40,7 +40,7 @@ function blockId(){return "g"+Array.from(crypto.getRandomValues(new Uint8Array(1
 function derivXml(data){
  if(data.contract!=="DIGITDIFF")throw Error("XML export is currently enabled only for Digit Differs (the block structure has been checked against a Deriv Bot XML example). Other contract templates are not yet verified.");
  if(!/^([A-Z0-9_]{2,24})$/.test(data.market))throw Error("Invalid market symbol.");
- if(!(/^(R_\\d+|1HZ\\d+V|BOOM\\d+|CRASH\\d+|JD\\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
+ if(!(/^(R_\d+|1HZ\d+V|BOOM\d+|CRASH\d+|JD\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
  const rootId=blockId(),optId=blockId(),durId=blockId(),amtId=blockId(),predId=blockId(),buyId=blockId(),durShadow=blockId(),amtShadow=blockId(),predShadow=blockId();
  const xml=`<?xml version="1.0" encoding="UTF-8"?>
 <xml xmlns="http://www.w3.org/1999/xhtml" collection="false">
