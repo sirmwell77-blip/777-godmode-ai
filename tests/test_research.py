@@ -1,6 +1,6 @@
 import unittest
 
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, analyze_digit_contract, backtest_digit_strategy
 
 
 def candles_from_closes(closes):
@@ -158,6 +158,40 @@ class ResearchEngineTests(unittest.TestCase):
         self.assertEqual(result["status"], "DIRECTIONAL BASE-RATE ONLY")
         self.assertEqual(result["up_move_frequency_percent"], 100.0)
         self.assertIsNone(result["historical_win_rate_percent"])
+
+
+
+
+    def test_digit_engine_uses_expiry_specific_conditional_transition_and_stays_no_trade(self):
+        rows = [{"epoch": i, "quote": f"100.0{(i % 2)}"} for i in range(1000)]
+        result = analyze_digit_contract("TEST", rows, "DIGITMATCH", 1, digit=1, pip_size=1)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["expiry_ticks"], 1)
+        self.assertEqual(result["current_last_digit"], 1)
+        self.assertEqual(result["candidate_status"], "CANDIDATE EDGE — OUT-OF-SAMPLE TEST REQUIRED")
+        self.assertIsNone(result["estimated_win_probability"])
+
+    def test_digit_engine_requires_adequate_tick_history(self):
+        rows = [{"epoch": i, "quote": "100.01"} for i in range(200)]
+        result = analyze_digit_contract("TEST", rows, "DIGITODD", 1, pip_size=2)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertEqual(result["candidate_status"], "INSUFFICIENT HISTORY")
+
+    def test_digit_holdout_uses_unseen_chronological_segment(self):
+        rows = [{"epoch": i, "quote": f"100.0{i % 2}"} for i in range(1000)]
+        result = backtest_digit_strategy("TEST", rows, "DIGITMATCH", 1, digit=1, pip_size=1)
+        self.assertEqual(result["training_ticks"], 700)
+        self.assertEqual(result["holdout_ticks"], 300)
+        self.assertGreaterEqual(result["signals_tested"], 100)
+        self.assertTrue(result["validated_edge"])
+        self.assertEqual(result["historical_win_rate_percent"], 100.0)
+        self.assertIn("unseen holdout", result["method"])
+
+    def test_digit_holdout_hides_rate_when_signal_sample_is_small(self):
+        rows = [{"epoch": i, "quote": f"100.0{i % 10}"} for i in range(500)]
+        result = backtest_digit_strategy("TEST", rows, "DIGITMATCH", 1, digit=1, pip_size=1)
+        self.assertIsNone(result["historical_win_rate_percent"])
+        self.assertFalse(result["validated_edge"])
 
 
 if __name__ == "__main__":
