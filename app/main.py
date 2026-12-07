@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation, scan_digit_contracts
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history, compare_strategy_histories, paper_entry_gate
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import BATCH_SIZE, run_public_tick_collector
@@ -1208,6 +1208,54 @@ def bot_archive_validation(bot_id: int, request: Request):
     result["strategy_id"] = bot_id
     result["execution_enabled"] = False
     return result
+
+
+@app.post("/api/bots/{bot_id}/digit-scan")
+def bot_digit_contract_scan(bot_id: int, request: Request):
+    """Run separate read-only diagnostics for all six digit contracts on saved public tick archives."""
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("""SELECT market,expiry_ticks,digit FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+        if not bot:
+            raise HTTPException(404, "Saved strategy not found.")
+        metadata = c.execute(text("""SELECT id,symbol,pip_size,start_epoch,end_epoch
+          FROM market_tick_collections WHERE symbol=:s
+          ORDER BY start_epoch DESC,id DESC LIMIT 100"""), {"s":bot["market"]}).mappings().all()
+        pip_counts = {}
+        for row in metadata:
+            pip_counts[int(row["pip_size"])] = pip_counts.get(int(row["pip_size"]), 0) + 1
+        selected_pip = max(pip_counts, key=pip_counts.get) if pip_counts else 2
+        merged = {}
+        used_captures = 0
+        for row in metadata:
+            if int(row["pip_size"]) != selected_pip:
+                continue
+            ticks = c.execute(text("""SELECT epoch,quote FROM market_archive_ticks
+              WHERE collection_id=:id ORDER BY tick_index ASC"""), {"id":row["id"]}).mappings().all()
+            if ticks:
+                used_captures += 1
+            for tick in ticks:
+                merged[float(tick["epoch"])] = str(tick["quote"])
+    ticks = [{"epoch": epoch, "quote": quote}
+             for epoch, quote in sorted(merged.items())][-5000:]
+    try:
+        result = scan_digit_contracts(
+            bot["market"], ticks, int(bot["expiry_ticks"]), int(bot["digit"]), selected_pip
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc))
+    result.update({
+        "strategy_id": bot_id,
+        "source": "saved public Deriv tick archives",
+        "archive_captures_used": used_captures,
+        "unique_ticks_used": len(ticks),
+        "pip_size": selected_pip,
+        "execution_enabled": False,
+        "live_trading_enabled": False,
+    })
+    return result
+
 
 @app.post("/api/bots/{bot_id}/backtest")
 async def bot_strategy_backtest(bot_id: int, request: Request):
