@@ -35,7 +35,7 @@ const templates={
 function payload(){return {name:$("bot-name").value.trim(),market:$("bot-market").value.trim().toUpperCase(),contract:$("bot-contract").value,expiry_ticks:Number($("bot-expiry").value),stake:Number($("bot-stake").value),max_session_loss_stakes:Number($("bot-max-loss").value),take_profit_stakes:Number($("bot-take-profit").value),max_consecutive_rounds:Number($("bot-max-rounds").value),digit:Number($("bot-digit").value),currency:$("bot-currency").value,entry_rule:$("bot-rule").value.trim(),mode:"paper_research"}}
 function status(id,msg){$(id).textContent=msg}
 document.querySelectorAll("[data-template]").forEach(b=>b.addEventListener("click",()=>{const t=templates[b.dataset.template];$("bot-contract").value=t.contract;$("bot-rule").value=t.rule;status("form-status","Template loaded. Review all settings before saving.")}));
-$("reset").addEventListener("click",()=>{$("bot-form").reset();status("form-status","Form reset.")});
+$("reset").addEventListener("click",()=>{HTMLFormElement.prototype.reset.call($("bot-form"));status("form-status","Form reset.")});
 function xmlEscape(value){return String(value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/\x27/g,"&apos;")}
 function blockId(){return "g"+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("")}
 function derivXml(data){
