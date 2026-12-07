@@ -117,7 +117,7 @@
    quickButtons.appendChild(btn);
   });
  }
- style.addEventListener('change',()=>{renderQuickContracts();try{localStorage.setItem('777_contract_style',style.value)}catch(e){}});
+ style.addEventListener('change',()=>{renderQuickContracts();try{localStorage.setItem('777_contract_style',style.value)}catch(e){}syncFields();syncScannerFromQuote();});
  product.addEventListener('change',()=>{render();renderQuickContracts();syncFields();syncScannerFromQuote();});
  renderQuickContracts();
  const productRender=render;
@@ -185,6 +185,7 @@
  });
  document.getElementById('market-symbol').addEventListener('change',syncScannerFromQuote);
  async function requestProposal(){
+  syncScannerFromQuote();
   const output=document.getElementById('proposal-result'), market=document.getElementById('market-symbol');
   const symbol=market&&market.value, amount=Number(document.getElementById('proposal-amount').value);
   const currency=document.getElementById('proposal-currency').value.trim().toUpperCase();
