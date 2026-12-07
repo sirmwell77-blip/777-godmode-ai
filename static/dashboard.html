@@ -192,7 +192,10 @@
   const duration=Number(document.getElementById('proposal-duration').value), unit=document.getElementById('proposal-unit').value;
   const contract=style.value;
   if(product.value==='cfd'){output.textContent='CFD quotes are not available through this Options proposal feed. MT5 integration is required.';return}
-  if(!symbol){output.textContent='Select a market first.';return}
+  if(!market||market.disabled||!symbol||! /^[A-Z0-9_]{2,30}$/.test(symbol)){
+   output.textContent='Market list is still loading or no valid market is selected. Wait for the scanner to load active Deriv markets, then request the quote again.';
+   return;
+  }
   if(!Number.isFinite(amount)||amount<=0||!Number.isInteger(duration)||duration<1||!/^[A-Z0-9]{2,20}$/.test(currency)){output.textContent='Check stake, duration and linked account currency.';return}
   const request={proposal:1,amount,basis:'stake',contract_type:contract,currency,duration,duration_unit:unit,underlying_symbol:symbol,req_id:777};
   if(digitContracts.has(contract)){
@@ -330,10 +333,14 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    };
    thisSocket.onmessage=(event)=>{
      let msg;try{msg=JSON.parse(event.data)}catch(e){setStatus('Deriv sent an unreadable feed response.');return}
-     if(msg.error && (msg.req_id===1 || msg.msg_type==='active_symbols')){
-       clearTimeout(window.derivMarketsTimer);
-       feedLive=false;markResearchStale('Deriv returned an error.');
-       setStatus('Deriv market-list error: '+(msg.error.message||'Unknown Deriv error'));return;
+     if(msg.error){
+       if(msg.req_id===1 || msg.msg_type==='active_symbols')clearTimeout(window.derivMarketsTimer);
+       feedLive=false;
+       markResearchStale('Deriv returned an error.');
+       const code=msg.error.code||'Deriv error';
+       const detail=msg.error.message||'Unknown Deriv error';
+       setStatus('Deriv feed error'+(msg.req_id?' · request '+msg.req_id:'')+': '+code+' — '+detail);
+       return;
      }
      if(msg.msg_type==='active_symbols' && Array.isArray(msg.active_symbols)){
        clearTimeout(window.derivMarketsTimer);
@@ -375,8 +382,8 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
        setStatus('Live · receiving Deriv ticks');
      }
    };
-   thisSocket.onerror=()=>{clearTimeout(window.derivSocketOpenTimer);clearTimeout(window.derivMarketsTimer);feedLive=false;markResearchStale('The market-data connection failed.');setStatus('Browser reported a WebSocket network error connecting to Deriv. Check network access and reconnect.')};
-   thisSocket.onclose=()=>{clearTimeout(window.derivSocketOpenTimer);clearTimeout(window.derivMarketsTimer);feedLive=false;markResearchStale('The market-data feed disconnected.');if(!markets.length)setStatus('Deriv WebSocket closed before returning the market list. Tap Reconnect feed to try again.');else setStatus('Feed disconnected. Tap Reconnect feed to try again.')};
+   thisSocket.onerror=()=>{clearTimeout(window.derivSocketOpenTimer);clearTimeout(window.derivMarketsTimer);feedLive=false;markResearchStale('The market-data connection failed.');setStatus('WebSocket transport error. The dashboard could not complete its connection to the Deriv public feed. Reconnect; if it repeats, check the server relay logs.')};
+   thisSocket.onclose=(event)=>{clearTimeout(window.derivSocketOpenTimer);clearTimeout(window.derivMarketsTimer);feedLive=false;markResearchStale('The market-data feed disconnected.');if(!markets.length)setStatus('Feed closed before Deriv returned active markets · code '+event.code+(event.reason?' · '+event.reason:'')+'. Tap Reconnect feed.');else setStatus('Feed disconnected · code '+event.code+(event.reason?' · '+event.reason:'')+'. Tap Reconnect feed.')};
  }
  function subscribe(symbol){
    if(!socket||socket.readyState!==WebSocket.OPEN)return;
