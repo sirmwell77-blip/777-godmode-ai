@@ -116,7 +116,7 @@ def list_bots(request: Request):
     user = require_user(request)
     with engine.connect() as c:
         rows = c.execute(text("""SELECT id,name,market,contract,expiry_ticks,stake,
-          max_session_loss_stakes,max_consecutive_rounds,digit,entry_rule,mode,created_at
+          max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,digit,entry_rule,mode,created_at
           FROM strategy_bots WHERE user_id=:u ORDER BY id DESC LIMIT 100"""),
           {"u": user["id"]}).mappings().all()
     return {"bots": [dict(row) for row in rows], "execution_enabled": False}
