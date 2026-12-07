@@ -254,3 +254,46 @@ class DigitHoldoutDiagnosticsTests(unittest.TestCase):
         self.assertEqual(sum(result["skip_reasons"].values()),
                          result["skipped_holdout_cases"])
         self.assertEqual(result["mode"],"research_only")
+
+
+
+class DigitArchiveValidationTests(unittest.TestCase):
+    def _ticks(self, start, count=600):
+        return [{"epoch":start+i,"quote":f"100.0{i % 2}"} for i in range(count)]
+
+    def test_archive_sessions_exclude_overlaps_and_keep_later_test_separate(self):
+        from app.research import backtest_digit_archive_sessions
+        captures=[
+            {"id":1,"symbol":"TEST","pip_size":2,"start_epoch":0,"end_epoch":599,"ticks":self._ticks(0)},
+            {"id":2,"symbol":"TEST","pip_size":2,"start_epoch":500,"end_epoch":1099,"ticks":self._ticks(500)},
+            {"id":3,"symbol":"TEST","pip_size":2,"start_epoch":700,"end_epoch":1299,"ticks":self._ticks(700)},
+        ]
+        result=backtest_digit_archive_sessions("TEST",captures,"DIGITMATCH",1,1,2)
+        self.assertEqual(result["accepted_collection_ids"],[1,3])
+        self.assertEqual(result["excluded_capture_count"],1)
+        self.assertEqual(result["excluded_collections"][0]["reason"],"overlaps an earlier accepted capture")
+        self.assertEqual(result["sessions"][0]["training_transitions"],0)
+        self.assertEqual(result["sessions"][1]["training_capture_count"],1)
+        self.assertEqual(result["signal"],"NO TRADE")
+        self.assertEqual(result["mode"],"research_only")
+
+    def test_archive_validator_excludes_mismatched_market_and_precision(self):
+        from app.research import backtest_digit_archive_sessions
+        captures=[
+            {"id":1,"symbol":"OTHER","pip_size":2,"ticks":self._ticks(0)},
+            {"id":2,"symbol":"TEST","pip_size":3,"ticks":self._ticks(700)},
+        ]
+        result=backtest_digit_archive_sessions("TEST",captures,"DIGITMATCH",1,1,2)
+        self.assertEqual(result["accepted_capture_count"],0)
+        self.assertEqual(result["excluded_capture_count"],2)
+        self.assertEqual(result["status"],"INSUFFICIENT ARCHIVE — NEED MORE NON-OVERLAPPING CAPTURES")
+
+    def test_archive_validator_hides_rate_below_minimum_sample(self):
+        from app.research import backtest_digit_archive_sessions
+        captures=[
+            {"id":1,"symbol":"TEST","pip_size":2,"ticks":self._ticks(0,300)},
+            {"id":2,"symbol":"TEST","pip_size":2,"ticks":self._ticks(400,300)},
+        ]
+        result=backtest_digit_archive_sessions("TEST",captures,"DIGITMATCH",1,1,2)
+        self.assertIsNone(result["historical_win_rate_percent"])
+        self.assertEqual(result["signal"],"NO TRADE")
