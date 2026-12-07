@@ -302,6 +302,61 @@ def save_bot(request: Request, payload: dict):
     return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
+@app.put("/api/bots/{bot_id}")
+def update_bot(request: Request, bot_id: int, payload: dict):
+    user = require_user(request)
+    name = payload.get("name")
+    market = payload.get("market")
+    contract = payload.get("contract")
+    rule = payload.get("entry_rule", "")
+    currency = str(payload.get("currency", "USD")).upper()
+    allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT"}
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+        raise HTTPException(400, "Strategy name must be 1–60 characters.")
+    if not isinstance(market, str) or not re.fullmatch(r"[A-Z0-9_]{2,24}", market.strip().upper()):
+        raise HTTPException(400, "Enter a valid Deriv market symbol.")
+    if contract not in allowed:
+        raise HTTPException(400, "Unsupported contract type for this builder release.")
+    if currency not in {"USD","EUR","GBP","AUD"}:
+        raise HTTPException(400, "Choose USD, EUR, GBP or AUD account currency.")
+    if not isinstance(rule, str) or len(rule) > 500:
+        raise HTTPException(400, "Entry rule must be 500 characters or fewer.")
+    try:
+        expiry = int(payload.get("expiry_ticks"))
+        stake = float(payload.get("stake"))
+        loss_limit = int(payload.get("max_session_loss_stakes"))
+        rounds = int(payload.get("max_consecutive_rounds"))
+        digit = int(payload.get("digit"))
+        take_profit = float(payload.get("take_profit_stakes", 3))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Expiry, stake, risk limits, take-profit and digit must be valid numbers.")
+    if expiry not in {1, 2, 3, 5, 10, 15, 20, 30}:
+        raise HTTPException(400, "Expiry must be one of the supported tick intervals.")
+    if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
+        raise HTTPException(400, "Paper stake is outside the configured limit.")
+    if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9
+            and 0.5 <= take_profit <= 100):
+        raise HTTPException(400, "Risk limits, take-profit or digit are outside allowed ranges.")
+    if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"}:
+        digit = 5
+    with engine.begin() as c:
+        active = c.execute(text("""SELECT id FROM bot_sessions
+          WHERE bot_id=:b AND user_id=:u AND status IN ('RUNNING_FEED','ARMED_WAITING_FOR_FEED')"""),
+          {"b":bot_id,"u":user["id"]}).first()
+        if active:
+            raise HTTPException(409, "Pause or stop this paper session before editing its strategy.")
+        result = c.execute(text("""UPDATE strategy_bots SET name=:n,market=:m,contract=:ct,
+          expiry_ticks=:e,stake=:s,max_session_loss_stakes=:l,max_consecutive_rounds=:r,
+          take_profit_stakes=:tp,digit=:d,currency=:currency,entry_rule=:rule
+          WHERE id=:b AND user_id=:u"""),
+          {"n":name.strip(),"m":market.strip().upper(),"ct":contract,"e":expiry,"s":stake,
+           "l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,"currency":currency,
+           "rule":rule.strip(),"b":bot_id,"u":user["id"]})
+        if result.rowcount == 0:
+            raise HTTPException(404, "Strategy not found.")
+    return {"updated":True,"bot_id":bot_id,"execution_enabled":False,
+            "message":"Strategy updated. No bot is running and no order was placed."}
+
 async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit=None):
     """Fetch a current Deriv proposal; never buys a contract."""
     request = {"proposal":1,"amount":float(stake),"basis":"stake",
