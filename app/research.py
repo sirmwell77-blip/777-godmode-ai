@@ -1242,4 +1242,3 @@ def backtest_digit_probability_validation(symbol: str, raw_ticks: Any, contract_
             "A better score in this sample does not establish a future edge; NO TRADE remains mandatory.",
         ],
     }
-}
