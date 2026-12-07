@@ -762,6 +762,7 @@ def backtest_digit_walk_forward(symbol: str, raw_ticks: Any, contract_type: str,
         "baseline_win_rate_percent": round(100 * baseline_wins / baseline_n, 2) if baseline_n else None,
         "minimum_signals_for_display": 100,
         "repeated_edge_candidate": repeated_edge,
+        "signal": "NO TRADE",
         "status": "REPEATED OUT-OF-SAMPLE CANDIDATE — NEEDS FURTHER VALIDATION" if repeated_edge else "NO REPEATED EDGE — NO TRADE",
         "mode": "research_only",
         "limitations": [
