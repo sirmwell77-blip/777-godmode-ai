@@ -5,7 +5,7 @@ Results are normalized R-units, not broker payout or currency estimates.
 from decimal import Decimal, InvalidOperation
 
 
-SUPPORTED_PAPER_CONTRACTS = {"CALL", "PUT", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"}
+SUPPORTED_PAPER_CONTRACTS = {"CALL", "PUT", "HIGHER", "LOWER", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"}
 
 
 def last_digit(quote, pip_size):
@@ -39,11 +39,13 @@ def evaluate_contract(contract_type, entry_quote, exit_quote, entry_digit=None, 
     if not offset.is_finite():
         raise ValueError("Barrier offset must be a finite number.")
     if contract in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and offset != 0:
-        raise ValueError("Barrier offsets are supported only for CALL/PUT in this paper engine.")
+        raise ValueError("Barrier offsets are not supported for digit contracts.")
+    if contract in {"HIGHER","LOWER"} and offset == 0:
+        raise ValueError("HIGHER/LOWER contracts require a non-zero barrier offset.")
     threshold = entry + offset
-    if contract == "CALL":
+    if contract in {"CALL","HIGHER"}:
         won = exit_ > threshold
-    elif contract == "PUT":
+    elif contract in {"PUT","LOWER"}:
         won = exit_ < threshold
     else:
         digit = last_digit(exit_quote, pip_size)
@@ -97,8 +99,8 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
     import math
     from bisect import bisect_left
     from decimal import Decimal, InvalidOperation
-    if contract_type not in {"CALL", "PUT"}:
-        raise ValueError("Directional baseline supports CALL and PUT only.")
+    if contract_type not in {"CALL", "PUT", "HIGHER", "LOWER"}:
+        raise ValueError("Directional baseline supports CALL, PUT, HIGHER and LOWER.")
     if not isinstance(symbol, str) or not symbol.strip() or len(symbol)>40:
         raise ValueError("A valid market symbol is required.")
     if not isinstance(expiry_ticks,int) or isinstance(expiry_ticks,bool) or expiry_ticks<1:
@@ -146,7 +148,7 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
             if exit_index is None: break
             threshold=ticks[cursor][0]+offset
             exit_quote=ticks[exit_index][0]
-            won=exit_quote>threshold if contract_type=="CALL" else exit_quote<threshold
+            won=exit_quote>threshold if contract_type in {"CALL","HIGHER"} else exit_quote<threshold
             if won: wins+=1
             else: losses+=1
             cursor=exit_index
@@ -173,7 +175,7 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
       "minimum_holdout_windows_for_rate":100,
       "status":"HISTORICAL HOLDOUT BASELINE ONLY" if n>=100 else "INSUFFICIENT HOLDOUT SAMPLE — RATE HIDDEN",
       "signal":"NO TRADE","strategy_edge_validated":False,"mode":"research_only",
-      "limitations":["This is an unconditional CALL/PUT outcome baseline, not a predictive entry signal.",
+      "limitations":["This is an unconditional directional/barrier outcome baseline, not a predictive entry signal.",
        "Time expiry is resolved to the first available market tick at or after the target epoch; sparse feeds can extend observed expiry.",
        "A current proposal must validate the exact expiry unit and barrier offset before strategy save or paper use.",
        "No entry-rule notes are interpreted or tested.",
