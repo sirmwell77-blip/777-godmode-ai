@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import run_public_tick_collector
 from app.research_readiness import assess_market_readiness
@@ -320,6 +320,31 @@ async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency):
                 return {"ask_price":float(proposal["ask_price"]),
                         "payout":float(proposal["payout"]),"currency":currency}
     raise RuntimeError("Deriv did not return a price proposal.")
+
+
+@app.post("/api/bots/{bot_id}/payout-economics")
+async def bot_payout_economics(bot_id: int, request: Request):
+    """Fetch a fresh read-only proposal and show its break-even hurdle."""
+    user = require_user(request)
+    with engine.connect() as connection:
+        bot = connection.execute(text("""SELECT market,contract,expiry_ticks,stake,currency
+          FROM strategy_bots WHERE id=:b AND user_id=:u"""),
+          {"b":bot_id,"u":user["id"]}).mappings().first()
+    if not bot:
+        raise HTTPException(404, "Saved strategy not found.")
+    if bot["contract"] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        raise HTTPException(422, "Payout economics is not available for this contract in this release.")
+    try:
+        proposal = await fetch_paper_proposal(bot["market"],bot["contract"],
+            int(bot["expiry_ticks"]),bot["stake"],bot["currency"])
+        result = payout_economics(proposal["ask_price"],proposal["payout"],bot["stake"])
+    except (RuntimeError,ValueError,TypeError,KeyError) as exc:
+        raise HTTPException(502, "A valid Deriv proposal was not available: "+str(exc)[:160])
+    result.update({"market":bot["market"],"contract":bot["contract"],
+        "expiry_ticks":int(bot["expiry_ticks"]),"currency":bot["currency"],
+        "source":"fresh Deriv proposal snapshot","execution_enabled":False,
+        "live_trading_enabled":False,"mode":"read_only_research"})
+    return result
 
 
 async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
