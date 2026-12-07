@@ -297,3 +297,28 @@ class DigitArchiveValidationTests(unittest.TestCase):
         result=backtest_digit_archive_sessions("TEST",captures,"DIGITMATCH",1,1,2)
         self.assertIsNone(result["historical_win_rate_percent"])
         self.assertEqual(result["signal"],"NO TRADE")
+
+class DigitProbabilityValidationTests(unittest.TestCase):
+    def test_probability_validation_scores_model_against_same_window_baseline(self):
+        from app.research import backtest_digit_probability_validation
+        ticks=[{"epoch":i,"quote":f"100.0{i % 10}"} for i in range(1800)]
+        result=backtest_digit_probability_validation("TEST",ticks,"DIGITOVER",5,5,2)
+        self.assertEqual(len(result["folds"]),3)
+        self.assertGreater(result["scored_windows"],0)
+        self.assertEqual(result["signal"],"NO TRADE")
+        self.assertIsNone(result["estimated_win_probability"])
+        self.assertIsNotNone(result["model_brier_score"])
+        self.assertIsNotNone(result["baseline_brier_score"])
+        self.assertEqual(result["mode"],"research_only")
+
+    def test_probability_validation_rejects_unsupported_contract(self):
+        from app.research import backtest_digit_probability_validation
+        ticks=[{"epoch":i,"quote":"100.01"} for i in range(700)]
+        with self.assertRaisesRegex(ValueError,"digit contracts only"):
+            backtest_digit_probability_validation("TEST",ticks,"CALL",1,pip_size=2)
+
+    def test_probability_validation_requires_large_enough_history(self):
+        from app.research import backtest_digit_probability_validation
+        ticks=[{"epoch":i,"quote":"100.01"} for i in range(200)]
+        with self.assertRaisesRegex(ValueError,"At least 600"):
+            backtest_digit_probability_validation("TEST",ticks,"DIGITODD",1,pip_size=2)
