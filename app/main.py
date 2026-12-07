@@ -171,6 +171,58 @@ def save_bot(request: Request, payload: dict):
     return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
+@app.get("/api/bots/{bot_id}/paper-session")
+def get_bot_paper_session(request: Request, bot_id: int):
+    user = require_user(request)
+    with engine.connect() as c:
+        owned = c.execute(text("SELECT id FROM strategy_bots WHERE id=:b AND user_id=:u"),
+                          {"b":bot_id,"u":user["id"]}).first()
+        if not owned:
+            raise HTTPException(404, "Strategy not found.")
+        row = c.execute(text("""SELECT id,status,rounds_completed,realized_pnl,stop_reason,
+          started_at,updated_at FROM bot_sessions WHERE bot_id=:b AND user_id=:u
+          ORDER BY id DESC LIMIT 1"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+    return {"session":dict(row) if row else None,"execution_enabled":False,
+            "mode":"paper_control_only","message":"Session controls do not execute trades or simulate results."}
+
+@app.post("/api/bots/{bot_id}/paper-session")
+def control_bot_paper_session(request: Request, bot_id: int, payload: dict):
+    user = require_user(request)
+    action = payload.get("action")
+    if action not in {"start","pause","stop"}:
+        raise HTTPException(400, "Action must be start, pause or stop.")
+    stamp = now()
+    with engine.begin() as c:
+        bot = c.execute(text("SELECT id FROM strategy_bots WHERE id=:b AND user_id=:u"),
+                        {"b":bot_id,"u":user["id"]}).first()
+        if not bot:
+            raise HTTPException(404, "Strategy not found.")
+        row = c.execute(text("""SELECT id,status FROM bot_sessions WHERE bot_id=:b AND user_id=:u
+          ORDER BY id DESC LIMIT 1"""), {"b":bot_id,"u":user["id"]}).first()
+        if action == "start":
+            if row and row[1] in {"ARMED_WAITING_FOR_FEED","PAUSED"}:
+                c.execute(text("""UPDATE bot_sessions SET status='ARMED_WAITING_FOR_FEED',
+                  updated_at=:t,stop_reason=NULL WHERE id=:id AND user_id=:u"""),
+                  {"t":stamp,"id":row[0],"u":user["id"]})
+                session_id = row[0]
+            else:
+                ins = "INSERT INTO bot_sessions(user_id,bot_id,status,started_at,updated_at) VALUES(:u,:b,'ARMED_WAITING_FOR_FEED',:t,:t)"
+                if engine.dialect.name == "postgresql":
+                    ins += " RETURNING id"
+                result = c.execute(text(ins), {"u":user["id"],"b":bot_id,"t":stamp})
+                session_id = result.scalar_one() if engine.dialect.name == "postgresql" else result.lastrowid
+        else:
+            if not row:
+                raise HTTPException(409, "Start a paper session first.")
+            next_status = "PAUSED" if action == "pause" else "STOPPED"
+            c.execute(text("UPDATE bot_sessions SET status=:s,updated_at=:t,stop_reason=:r WHERE id=:id AND user_id=:u"),
+                      {"s":next_status,"t":stamp,"r":"User stopped session" if action=="stop" else None,
+                       "id":row[0],"u":user["id"]})
+            session_id = row[0]
+    return {"session_id":session_id,"status":"ARMED_WAITING_FOR_FEED" if action=="start" else ("PAUSED" if action=="pause" else "STOPPED"),
+            "execution_enabled":False,"mode":"paper_control_only",
+            "message":"Control state updated. No market decisions, simulated trades or broker orders are being run."}
+
 @app.delete("/api/bots/{bot_id}")
 def delete_bot(request: Request, bot_id: int):
     user = require_user(request)
