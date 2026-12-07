@@ -18,6 +18,8 @@ class SavedStrategyEditRouteTests(unittest.TestCase):
                 }
                 self.assertIn(("/api/bots/{bot_id}", "PUT"), routes)
                 self.assertIn(("/api/bots/{bot_id}", "DELETE"), routes)
+                self.assertIn(("/api/bots/{bot_id}/digit-scan", "POST"), routes)
+                self.assertIn(("/api/bots/{bot_id}/digit-comparison", "POST"), routes)
             finally:
                 module.engine.dispose()
                 sys.modules.pop("app.main", None)
