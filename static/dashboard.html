@@ -253,10 +253,13 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
    };
    thisSocket.onmessage=(event)=>{
      let msg;try{msg=JSON.parse(event.data)}catch(e){setStatus('Deriv sent an unreadable feed response.');return}
+     if(msg.error && (msg.req_id===1 || msg.msg_type==='active_symbols')){
+       clearTimeout(window.derivMarketsTimer);
+       feedLive=false;markResearchStale('Deriv returned an error.');
+       setStatus('Deriv market-list error: '+(msg.error.message||'Unknown Deriv error'));return;
+     }
      if(msg.msg_type==='active_symbols' && Array.isArray(msg.active_symbols)){
        clearTimeout(window.derivMarketsTimer);
-       if(msg.error){feedLive=false;markResearchStale('Deriv returned an error.');setStatus('Deriv market-list error: '+msg.error.message);return}
-     if(msg.msg_type==='active_symbols' && Array.isArray(msg.active_symbols)){
        markets=msg.active_symbols.map(x=>({
          ...x,
          symbol:x.underlying_symbol||x.symbol,
