@@ -90,14 +90,14 @@ class ResearchEngineTests(unittest.TestCase):
         self.assertEqual(result["signal"], "UP")
         self.assertEqual(result["contract_type"], "UPORDOWN")
 
-    def test_digit_contract_reports_observed_frequency_but_no_trade(self):
+    def test_digit_contract_uses_conditional_engine_without_claiming_probability(self):
         rows = candles_from_closes([100 + i * 0.01 for i in range(40)])
-        ticks = [{"quote": f"100.0{i % 10}"} for i in range(200)]
+        ticks = [{"epoch": i, "quote": f"100.0{i % 10}"} for i in range(1000)]
         result = analyze_digital_contract("TEST", rows, ticks, "DIGITMATCH", 5, digit=5, pip_size=2)
         self.assertEqual(result["signal"], "NO TRADE")
-        self.assertEqual(result["digit_sample_size"], 200)
-        self.assertIsNotNone(result["observed_target_frequency_percent"])
+        self.assertEqual(result["ticks_available"], 1000)
         self.assertIsNone(result["estimated_win_probability"])
+        self.assertIn("candidate_status", result)
 
     def test_touch_requires_barrier_and_never_claims_probability(self):
         rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
@@ -117,7 +117,7 @@ class ResearchEngineTests(unittest.TestCase):
         ticks = [{"quote": "100.01"}] * 20
         result = analyze_digital_contract("TEST", rows, ticks, "DIGITOVER", 5, digit=5)
         self.assertEqual(result["signal"], "NO TRADE")
-        self.assertIn("100 recent ticks", result["model_note"])
+        self.assertIn("timestamped ticks", result["model_note"])
 
     def test_invalid_digital_contract_is_rejected(self):
         rows = candles_from_closes([100 + i * 0.1 for i in range(40)])
