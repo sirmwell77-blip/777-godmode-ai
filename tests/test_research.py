@@ -164,7 +164,7 @@ class ResearchEngineTests(unittest.TestCase):
 
     def test_digit_engine_uses_expiry_specific_conditional_transition_and_stays_no_trade(self):
         rows = [{"epoch": i, "quote": f"100.0{(i % 2)}"} for i in range(1000)]
-        result = analyze_digit_contract("TEST", rows, "DIGITMATCH", 1, digit=1, pip_size=1)
+        result = analyze_digit_contract("TEST", rows, "DIGITMATCH", 1, digit=0, pip_size=2)
         self.assertEqual(result["signal"], "NO TRADE")
         self.assertEqual(result["expiry_ticks"], 1)
         self.assertEqual(result["current_last_digit"], 1)
@@ -179,7 +179,7 @@ class ResearchEngineTests(unittest.TestCase):
 
     def test_digit_holdout_uses_unseen_chronological_segment(self):
         rows = [{"epoch": i, "quote": f"100.0{i % 2}"} for i in range(1000)]
-        result = backtest_digit_strategy("TEST", rows, "DIGITMATCH", 1, digit=1, pip_size=1)
+        result = backtest_digit_strategy("TEST", rows, "DIGITMATCH", 1, digit=1, pip_size=2)
         self.assertEqual(result["training_ticks"], 700)
         self.assertEqual(result["holdout_ticks"], 300)
         self.assertGreaterEqual(result["signals_tested"], 100)
