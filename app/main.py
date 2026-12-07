@@ -14,6 +14,7 @@ from app.research import analyze_candles, backtest_directional_proxy, analyze_di
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import run_public_tick_collector
+from app.research_readiness import assess_market_readiness
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -979,6 +980,44 @@ async def control_bot_tick_collector(request: Request, bot_id: int, payload: dic
       "subscriber_count":int(subscriber_count),"persistent_subscription":False,
       "message":"Your collection subscription is stopped. The stream remains active only while another user is subscribed.",
       "orders_sent":False}
+
+
+@app.get("/api/research/readiness")
+def research_readiness_dashboard(request: Request):
+    """Return per-market archive coverage and quality gates for research."""
+    require_user(request)
+    with engine.connect() as connection:
+        metadata = connection.execute(text("""SELECT id,symbol,source,captured_at,start_epoch,end_epoch,
+          tick_count,duplicate_rows,pip_size,content_sha256
+          FROM market_tick_collections ORDER BY symbol,start_epoch,id""")).mappings().all()
+        grouped = {}
+        for row in metadata:
+            item = dict(row)
+            grouped.setdefault(item["symbol"], []).append(item)
+        markets = []
+        for symbol, captures in grouped.items():
+            ticks_by_collection = {}
+            for capture in captures:
+                rows = connection.execute(text("""SELECT epoch,quote FROM market_archive_ticks
+                  WHERE collection_id=:id ORDER BY tick_index"""), {"id":capture["id"]}).mappings().all()
+                ticks_by_collection[int(capture["id"])] = [dict(tick) for tick in rows]
+            state = connection.execute(text("SELECT * FROM tick_collector_state WHERE symbol=:s"),
+                                       {"s":symbol}).mappings().first()
+            markets.append(assess_market_readiness(captures,ticks_by_collection,dict(state) if state else None))
+    priority = {"CHECK_DATA_QUALITY":0,"INSUFFICIENT_HISTORY":1,"READY_FOR_FURTHER_RESEARCH":2}
+    markets.sort(key=lambda item:(priority.get(item["readiness"],3),item["symbol"] or ""))
+    return {
+        "markets":markets,
+        "summary":{
+            "markets_tracked":len(markets),
+            "ready_for_further_research":sum(1 for item in markets if item["readiness"]=="READY_FOR_FURTHER_RESEARCH"),
+            "needs_quality_review":sum(1 for item in markets if item["readiness"]=="CHECK_DATA_QUALITY"),
+            "insufficient_history":sum(1 for item in markets if item["readiness"]=="INSUFFICIENT_HISTORY"),
+        },
+        "criteria":{"minimum_non_overlapping_captures":3,"minimum_non_overlapping_ticks":1500},
+        "note":"Readiness means only that minimum archive checks passed. It does not validate an edge, forecast percentage, or independent market sessions.",
+        "live_trading_enabled":False,
+    }
 
 
 @app.get("/api/research/archive")
