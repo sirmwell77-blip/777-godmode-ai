@@ -557,7 +557,7 @@ def strategy_comparison(request: Request):
     user=require_user(request)
     with engine.connect() as connection:
         rows=connection.execute(text("""SELECT b.id AS bot_id,b.name,b.market,b.contract,
-            b.expiry_ticks,b.currency,b.stake,r.ask_price,r.payout,r.net_profit,r.outcome
+            b.expiry_ticks,b.expiry_unit,b.barrier_offset,b.currency,b.stake,r.ask_price,r.payout,r.net_profit,r.outcome
             FROM strategy_bots b JOIN bot_paper_rounds r
               ON r.bot_id=b.id AND r.user_id=b.user_id
             WHERE b.user_id=:u AND r.user_id=:u
@@ -575,7 +575,7 @@ async def bot_payout_history(bot_id: int, request: Request):
     """Report stored proposal snapshots paired with completed paper outcomes."""
     user=require_user(request)
     with engine.connect() as connection:
-        bot=connection.execute(text("SELECT id,market,contract,expiry_ticks,currency,stake FROM strategy_bots WHERE id=:b AND user_id=:u"),
+        bot=connection.execute(text("SELECT id,market,contract,expiry_ticks,expiry_unit,barrier_offset,currency,stake FROM strategy_bots WHERE id=:b AND user_id=:u"),
             {"b":bot_id,"u":user["id"]}).mappings().first()
         if not bot:
             raise HTTPException(404,"Saved strategy not found.")
@@ -587,7 +587,9 @@ async def bot_payout_history(bot_id: int, request: Request):
     history=[dict(row,stake=bot["stake"]) for row in rows]
     result=summarize_payout_history(history,minimum_sample=100)
     result.update({"bot_id":bot_id,"market":bot["market"],"contract":bot["contract"],
-        "expiry_ticks":int(bot["expiry_ticks"]),"currency":bot["currency"],
+        "expiry_ticks":int(bot["expiry_ticks"]) if bot.get("expiry_unit","t")=="t" else None,
+        "expiry_value":int(bot["expiry_ticks"]),"expiry_unit":bot.get("expiry_unit","t"),
+        "barrier_offset":float(bot.get("barrier_offset",0) or 0),"currency":bot["currency"],
         "source":"stored proposal snapshots paired with completed paper replay outcomes",
         "mode":"historical_paper_research","execution_enabled":False,"live_trading_enabled":False})
     return result
