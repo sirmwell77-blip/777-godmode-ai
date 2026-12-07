@@ -75,3 +75,60 @@ def payout_aware_result(outcome, ask_price, payout, stake):
         raise ValueError("Outcome must be WIN or LOSS.")
     net=paid-ask if outcome=="WIN" else -ask
     return {"net_profit":float(net),"result_r":float(net/amount)}
+
+
+def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_ticks, pip_size=2):
+    """Chronological 70/30 holdout baseline for CALL/PUT, not a signal strategy."""
+    import math
+    if contract_type not in {"CALL", "PUT"}:
+        raise ValueError("Directional baseline supports CALL and PUT only.")
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol)>40:
+        raise ValueError("A valid market symbol is required.")
+    if not isinstance(expiry_ticks,int) or isinstance(expiry_ticks,bool) or not 1<=expiry_ticks<=1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size,int) or isinstance(pip_size,bool) or not 0<=pip_size<=10:
+        raise ValueError("Invalid market pip precision.")
+    if not isinstance(raw_ticks,list) or len(raw_ticks)>5000:
+        raise ValueError("Supply between 1 and 5000 historical ticks.")
+    from decimal import Decimal, InvalidOperation
+    ticks=[]
+    previous=-math.inf
+    for i,row in enumerate(raw_ticks):
+        if not isinstance(row,dict): raise ValueError(f"Tick {i+1} is invalid.")
+        try: q=Decimal(str(row["quote"])); epoch=float(row.get("epoch",i))
+        except (KeyError,InvalidOperation,TypeError,ValueError): raise ValueError(f"Tick {i+1} has invalid quote or epoch.")
+        if not q.is_finite() or q<=0 or not math.isfinite(epoch) or epoch<previous:
+            raise ValueError("Ticks must have finite positive quotes and non-decreasing timestamps.")
+        ticks.append((float(q),epoch)); previous=epoch
+    split=int(len(ticks)*0.70)
+    if split<=expiry_ticks or len(ticks)-split<=expiry_ticks:
+        raise ValueError("Not enough training and holdout ticks for this expiry.")
+    def outcome_rate(start,end):
+        wins=losses=0
+        for i in range(start,end-expiry_ticks,expiry_ticks):
+            won=(ticks[i+expiry_ticks][0]>ticks[i][0]) if contract_type=="CALL" else (ticks[i+expiry_ticks][0]<ticks[i][0])
+            if won: wins+=1
+            else: losses+=1
+        n=wins+losses
+        if not n:return wins,losses,None,None
+        z=1.96; p=wins/n; den=1+z*z/n
+        centre=(p+z*z/(2*n))/den
+        margin=z*math.sqrt((p*(1-p)+z*z/(4*n))/n)/den
+        return wins,losses,round(100*p,2),[round(100*max(0,centre-margin),2),round(100*min(1,centre+margin),2)]
+    tw,tl,tr,tci=outcome_rate(0,split)
+    hw,hl,hr,hci=outcome_rate(split,len(ticks))
+    n=hw+hl
+    return {"symbol":symbol.strip(),"contract_type":contract_type,"expiry_ticks":expiry_ticks,
+      "method":"70% chronological training / 30% unseen holdout; non-overlapping expiry windows",
+      "training_ticks":split,"holdout_ticks":len(ticks)-split,"training_windows":tw+tl,
+      "holdout_windows":n,"wins":hw,"losses":hl,
+      "historical_win_rate_percent":hr if n>=100 else None,
+      "confidence_interval_95_percent":hci if n>=100 else None,
+      "training_baseline_percent":tr,"training_confidence_interval_95_percent":tci,
+      "minimum_holdout_windows_for_rate":100,
+      "status":"HISTORICAL HOLDOUT BASELINE ONLY" if n>=100 else "INSUFFICIENT HOLDOUT SAMPLE — RATE HIDDEN",
+      "signal":"NO TRADE","strategy_edge_validated":False,"mode":"research_only",
+      "limitations":["This is an unconditional CALL/PUT outcome baseline, not a predictive entry signal.",
+       "No entry-rule notes are interpreted or tested.",
+       "No proposal payout, stake, fees, slippage or expected value is included.",
+       "One holdout period does not establish a durable edge; repeated walk-forward validation is required."]}
