@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history, compare_strategy_histories
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history, compare_strategy_histories, paper_entry_gate
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import BATCH_SIZE, run_public_tick_collector
 from app.research_readiness import assess_market_readiness
@@ -605,6 +605,10 @@ async def control_bot_paper_session(request: Request, bot_id: int, payload: dict
             raise HTTPException(404,"Strategy not found.")
         if action == "start" and bot[0] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             raise HTTPException(422,"This paper runner needs a configured direction; choose Higher, Lower or a digit contract.")
+        if action == "start":
+            gate = paper_entry_gate()
+            if not gate["allowed"]:
+                raise HTTPException(409, gate["reason"] + " Paper sessions are paused until the signal engine is validated.");
         row = c.execute(text("""SELECT id,status FROM bot_sessions WHERE bot_id=:b AND user_id=:u
           ORDER BY id DESC LIMIT 1"""),{"b":bot_id,"u":user["id"]}).first()
         if action == "start":
