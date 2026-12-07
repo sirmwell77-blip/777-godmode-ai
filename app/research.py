@@ -439,6 +439,236 @@ DIGITAL_CONTRACTS = {
 }
 
 
+
+
+DIGIT_CONTRACT_TYPES = {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER", "DIGITODD", "DIGITEVEN"}
+
+
+def _digit_event(contract_type: str, observed: int, digit: int | None) -> bool:
+    if contract_type == "DIGITMATCH":
+        return observed == digit
+    if contract_type == "DIGITDIFF":
+        return observed != digit
+    if contract_type == "DIGITOVER":
+        return observed > digit
+    if contract_type == "DIGITUNDER":
+        return observed < digit
+    if contract_type == "DIGITODD":
+        return observed % 2 == 1
+    if contract_type == "DIGITEVEN":
+        return observed % 2 == 0
+    raise ValueError("Unsupported digit contract.")
+
+
+def _wilson_interval(wins: int, total: int) -> tuple[float, float] | None:
+    if total <= 0:
+        return None
+    z = 1.96
+    p = wins / total
+    denom = 1 + z*z/total
+    centre = (p + z*z/(2*total)) / denom
+    margin = z * math.sqrt((p*(1-p) + z*z/(4*total))/total) / denom
+    return max(0.0, centre-margin), min(1.0, centre+margin)
+
+
+def _validated_digit_ticks(raw_ticks: Any, pip_size: int) -> list[dict[str, Any]]:
+    from decimal import Decimal, InvalidOperation
+    if not isinstance(raw_ticks, list):
+        raise ValueError("Historical ticks must be supplied as a list.")
+    if len(raw_ticks) > 5000:
+        raw_ticks = raw_ticks[-5000:]
+    rows = []
+    previous_epoch = -math.inf
+    for index, raw in enumerate(raw_ticks):
+        if not isinstance(raw, dict) or "quote" not in raw:
+            raise ValueError(f"Tick {index + 1} must contain a quote.")
+        try:
+            quote = Decimal(str(raw["quote"]))
+            epoch = float(raw.get("epoch", index))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError(f"Tick {index + 1} has invalid quote or epoch.")
+        if not quote.is_finite() or quote <= 0 or not math.isfinite(epoch):
+            raise ValueError(f"Tick {index + 1} contains a non-finite or non-positive value.")
+        if epoch < previous_epoch:
+            raise ValueError("Ticks must be ordered by non-decreasing epoch.")
+        formatted = f"{quote:.{pip_size}f}"
+        fractional = formatted.split(".")[1] if "." in formatted else ""
+        rows.append({"epoch": epoch, "quote": str(raw["quote"]),
+                     "digit": int(fractional[-1]) if fractional else 0})
+        previous_epoch = epoch
+    return rows
+
+
+def _digit_transition_counts(digits: list[int], expiry_ticks: int, end_index: int):
+    from collections import Counter, defaultdict
+    by_context = defaultdict(Counter)
+    all_targets = Counter()
+    for index in range(0, max(0, end_index - expiry_ticks)):
+        target = digits[index + expiry_ticks]
+        by_context[digits[index]][target] += 1
+        all_targets[target] += 1
+    return by_context, all_targets
+
+
+def _digit_model_probability(contract_type: str, digit: int | None,
+                             context_counts, baseline_counts):
+    context_total = sum(context_counts.values())
+    baseline_total = sum(baseline_counts.values())
+    if not context_total or not baseline_total:
+        return None, None, context_total, baseline_total
+    context_wins = sum(n for value, n in context_counts.items()
+                       if _digit_event(contract_type, value, digit))
+    baseline_wins = sum(n for value, n in baseline_counts.items()
+                        if _digit_event(contract_type, value, digit))
+    return (context_wins/context_total, baseline_wins/baseline_total,
+            context_total, baseline_total)
+
+
+def analyze_digit_contract(symbol: str, raw_ticks: Any, contract_type: str,
+                            expiry_ticks: int, digit: int | None = None,
+                            pip_size: int = 2) -> dict[str, Any]:
+    """Research candidate from conditional last-digit transitions; never self-certifies."""
+    if contract_type not in DIGIT_CONTRACT_TYPES:
+        raise ValueError("Unsupported digit contract.")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size, int) or isinstance(pip_size, bool) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    if contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER"}:
+        if not isinstance(digit, int) or isinstance(digit, bool) or not 0 <= digit <= 9:
+            raise ValueError("Select a digit or digit barrier from 0 to 9.")
+    ticks = _validated_digit_ticks(raw_ticks, pip_size)
+    result = {
+        "signal": "NO TRADE", "contract_type": contract_type,
+        "expiry_ticks": expiry_ticks, "ticks_available": len(ticks),
+        "estimated_win_probability": None, "win_probability_status": "NOT VALIDATED",
+        "historical_win_rate": None, "historical_win_rate_status": "NOT VALIDATED",
+        "candidate_status": "INSUFFICIENT HISTORY",
+        "model_note": "Collect more timestamped ticks. This engine compares the next expiry digit with the current last digit, using only preceding observations.",
+        "evidence": [], "mode": "research_only",
+    }
+    minimum_ticks = max(300, expiry_ticks + 100)
+    if len(ticks) < minimum_ticks:
+        result["minimum_ticks_required"] = minimum_ticks
+        return result
+
+    digits = [row["digit"] for row in ticks]
+    counts, baseline = _digit_transition_counts(digits, expiry_ticks, len(digits))
+    context = counts.get(digits[-1], {})
+    p_model, p_base, context_n, baseline_n = _digit_model_probability(
+        contract_type, digit, context, baseline)
+    result.update({
+        "current_last_digit": digits[-1], "selected_digit": digit,
+        "context_training_transitions": context_n,
+        "all_training_transitions": baseline_n,
+        "conditional_event_frequency_percent": round(100*p_model, 2) if p_model is not None else None,
+        "unconditional_baseline_percent": round(100*p_base, 2) if p_base is not None else None,
+        "conditional_confidence_interval_95_percent": (
+            [round(100*x, 2) for x in _wilson_interval(
+                sum(n for value, n in context.items() if _digit_event(contract_type, value, digit)),
+                context_n)] if context_n else None),
+        "candidate_status": "CANDIDATE EDGE — OUT-OF-SAMPLE TEST REQUIRED",
+        "model_note": "A conditional last-digit transition candidate was measured against the unconditional training baseline. It is not a validated forecast; NO TRADE remains until a separate chronological holdout test confirms an edge.",
+        "evidence": [
+            f"Current last digit: {digits[-1]}.",
+            f"Training transitions for this starting digit: {context_n}.",
+            f"Conditional event frequency: {100*p_model:.2f}%." if p_model is not None else "No conditional estimate available.",
+            f"Unconditional training baseline: {100*p_base:.2f}%." if p_base is not None else "No baseline available.",
+        ],
+    })
+    lower = _wilson_interval(
+        sum(n for value, n in context.items() if _digit_event(contract_type, value, digit)),
+        context_n)
+    upper_base = _wilson_interval(
+        sum(n for value, n in baseline.items() if _digit_event(contract_type, value, digit)),
+        baseline_n)
+    if context_n < 40 or lower is None or upper_base is None or lower[0] <= upper_base[1] + 0.02:
+        result["candidate_status"] = "NO STATISTICALLY CLEAR EDGE"
+        result["model_note"] = "The conditional pattern does not clear the minimum support and 95% uncertainty-gap checks. NO TRADE."
+    return result
+
+
+def backtest_digit_strategy(symbol: str, raw_ticks: Any, contract_type: str,
+                            expiry_ticks: int, digit: int | None = None,
+                            pip_size: int = 2) -> dict[str, Any]:
+    """Fixed 70/30 chronological holdout for the conditional digit-transition candidate."""
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
+        raise ValueError("A valid market symbol is required.")
+    if contract_type not in DIGIT_CONTRACT_TYPES:
+        raise ValueError("This holdout engine supports the six digit contract types.")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size, int) or isinstance(pip_size, bool) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    if contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER"}:
+        if not isinstance(digit, int) or isinstance(digit, bool) or not 0 <= digit <= 9:
+            raise ValueError("Select a digit or digit barrier from 0 to 9.")
+    ticks = _validated_digit_ticks(raw_ticks, pip_size)
+    if len(ticks) < max(500, expiry_ticks * 10 + 100):
+        raise ValueError("At least 500 timestamped ticks are required for the digit holdout test.")
+    digits = [row["digit"] for row in ticks]
+    split = int(len(digits) * 0.70)
+    if split <= expiry_ticks + 100 or len(digits) - split <= expiry_ticks:
+        raise ValueError("Not enough training or holdout ticks for this expiry.")
+
+    train_counts, train_baseline = _digit_transition_counts(digits, expiry_ticks, split)
+    base_total = sum(train_baseline.values())
+    base_wins = sum(n for value, n in train_baseline.items()
+                    if _digit_event(contract_type, value, digit))
+    base_rate = base_wins/base_total if base_total else None
+    base_ci = _wilson_interval(base_wins, base_total)
+    wins = losses = skipped = 0
+    test_indices = range(split, len(digits)-expiry_ticks, expiry_ticks + 1)
+    for index in test_indices:
+        context = train_counts.get(digits[index], {})
+        context_total = sum(context.values())
+        if context_total < 40:
+            skipped += 1
+            continue
+        context_wins = sum(n for value, n in context.items()
+                           if _digit_event(contract_type, value, digit))
+        context_ci = _wilson_interval(context_wins, context_total)
+        if context_ci is None or base_ci is None or context_ci[0] <= base_ci[1] + 0.02:
+            skipped += 1
+            continue
+        observed = digits[index + expiry_ticks]
+        if _digit_event(contract_type, observed, digit):
+            wins += 1
+        else:
+            losses += 1
+
+    signals = wins + losses
+    rate = wins/signals if signals else None
+    test_ci = _wilson_interval(wins, signals)
+    validated_edge = bool(
+        signals >= 100 and test_ci and base_ci and
+        test_ci[0] > base_ci[1] + 0.02
+    )
+    return {
+        "symbol": symbol.strip(), "contract_type": contract_type,
+        "expiry_ticks": expiry_ticks, "digit": digit,
+        "method": "70% chronological training / 30% unseen holdout; fixed training model; non-overlapping expiry outcomes",
+        "training_ticks": split, "holdout_ticks": len(digits)-split,
+        "signals_tested": signals, "skipped_holdout_cases": skipped,
+        "wins": wins, "losses": losses,
+        "historical_win_rate_percent": round(100*rate, 2) if rate is not None and signals >= 100 else None,
+        "confidence_interval_95_percent": [round(100*x, 2) for x in test_ci] if test_ci and signals >= 100 else None,
+        "baseline_win_rate_percent": round(100*base_rate, 2) if base_rate is not None else None,
+        "baseline_confidence_interval_95_percent": [round(100*x, 2) for x in base_ci] if base_ci else None,
+        "minimum_signals_for_validation": 100,
+        "status": "OUT-OF-SAMPLE EDGE DETECTED — REQUIRES FURTHER VALIDATION" if validated_edge
+                 else ("NO VALIDATED EDGE" if signals else "NO QUALIFYING SIGNALS IN HOLDOUT"),
+        "validated_edge": validated_edge,
+        "mode": "research_only",
+        "limitations": [
+            "A detected edge is a research result, not a guaranteed future win probability.",
+            "Only the first 70% is used to fit the conditional digit-transition model; the final 30% is held out.",
+            "Payout, proposal price, stake, execution, and expected value are not included.",
+            "A longer multi-session archive and repeated walk-forward tests are required before any forecast percentage is published.",
+        ],
+    }
+
+
 def analyze_digital_contract(symbol: str, raw_candles: Any, raw_ticks: Any,
                              contract_type: str, expiry_ticks: int = 5,
                              digit: int | None = None, barrier: float | None = None,
@@ -498,40 +728,11 @@ def analyze_digital_contract(symbol: str, raw_candles: Any, raw_ticks: Any,
             result["signal"] = "NO TRADE"
             result["model_note"] = "Barrier distance and trend are shown as diagnostics only. A validated expiry-specific Higher/Lower model is not yet available."
             result["evidence"] = base["evidence"] + [f"Current close is {abs(distance):.8g} from the selected barrier; trend alignment={bool(aligned)}."]
-    elif contract_type in {"DIGITMATCH","DIGITDIFF","DIGITOVER","DIGITUNDER","DIGITODD","DIGITEVEN"}:
-        if len(clean_ticks) < 100:
-            result["model_note"] = "Collect at least 100 recent ticks before digit-frequency diagnostics are available."
-        else:
-            from collections import Counter
-            from decimal import Decimal, InvalidOperation
-            digits = []
-            for item in clean_ticks:
-                raw = str(item.get("quote", ""))
-                try:
-                    formatted = f"{Decimal(raw):.{pip_size}f}"
-                    fractional = formatted.split(".")[1] if "." in formatted else formatted
-                    digits.append(int(fractional[-1]) if fractional else 0)
-                except (InvalidOperation, ValueError):
-                    continue
-            counts = Counter(digits)
-            observed = {str(i): counts.get(i, 0) for i in range(10)}
-            result["digit_distribution"] = observed
-            result["digit_sample_size"] = len(digits)
-            result["selected_digit"] = digit
-            result["model_note"] = "Observed last-digit frequencies are descriptive, not predictive. Digit contracts remain NO TRADE until a validated, statistically significant out-of-sample model exists."
-            result["evidence"] = [f"Digit {i}: {counts.get(i, 0)} of {len(digits)} ticks ({100*counts.get(i, 0)/len(digits):.2f}%)." for i in range(10)]
-            if contract_type in {"DIGITMATCH","DIGITDIFF"}:
-                if digit is None or isinstance(digit, bool) or not 0 <= digit <= 9:
-                    raise ValueError("Select a target digit from 0 to 9.")
-                result["observed_target_frequency_percent"] = round(100*counts.get(digit, 0)/len(digits), 2)
-            elif contract_type in {"DIGITOVER","DIGITUNDER"}:
-                if digit is None or isinstance(digit, bool) or not 0 <= digit <= 9:
-                    raise ValueError("Select a digit barrier from 0 to 9.")
-                n = sum(v for k,v in counts.items() if (k > digit if contract_type=="DIGITOVER" else k < digit))
-                result["observed_condition_frequency_percent"] = round(100*n/len(digits), 2)
-            else:
-                n = sum(v for k,v in counts.items() if (k % 2 == 0 if contract_type=="DIGITEVEN" else k % 2 == 1))
-                result["observed_condition_frequency_percent"] = round(100*n/len(digits), 2)
+    elif contract_type in DIGIT_CONTRACT_TYPES:
+        digit_result = analyze_digit_contract(symbol, ticks, contract_type, expiry_ticks, digit, pip_size)
+        result.update(digit_result)
+        result["model_note"] = digit_result["model_note"]
+        result["evidence"] = digit_result["evidence"]
     elif contract_type in {"ONETOUCH","NOTOUCH"}:
         if barrier is None or not math.isfinite(float(barrier)):
             result["model_note"] = "Enter a price barrier to calculate its distance from the current market."
