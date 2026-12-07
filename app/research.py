@@ -1137,3 +1137,109 @@ def backtest_digit_archive_sessions(symbol: str, collections: Any,
             "This validation never produces a trade signal; NO TRADE remains enforced."
         ],
     }
+
+def backtest_digit_probability_validation(symbol: str, raw_ticks: Any, contract_type: str,
+                                          expiry_ticks: int, digit: int | None = None,
+                                          pip_size: int = 2) -> dict[str, Any]:
+    """Score conditional digit-event probabilities against a training-only base-rate forecast.
+
+    Uses expanding chronological folds and proper scoring rules (Brier/log loss).
+    It evaluates every eligible expiry window, not just windows selected by the
+    model's edge filter. Scores are research diagnostics, never trade signals.
+    """
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
+        raise ValueError("A valid market symbol is required.")
+    if contract_type not in DIGIT_CONTRACT_TYPES:
+        raise ValueError("Probability validation supports digit contracts only.")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 1000:
+        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(pip_size, int) or isinstance(pip_size, bool) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    if contract_type in {"DIGITMATCH", "DIGITDIFF", "DIGITOVER", "DIGITUNDER"}:
+        if not isinstance(digit, int) or isinstance(digit, bool) or not 0 <= digit <= 9:
+            raise ValueError("Select a digit or digit barrier from 0 to 9.")
+    ticks = _validated_digit_ticks(raw_ticks, pip_size)
+    if len(ticks) < max(600, expiry_ticks * 10 + 200):
+        raise ValueError("At least 600 timestamped ticks are required for probability validation.")
+    digits = [row["digit"] for row in ticks]
+    n = len(digits)
+    boundaries = [int(n * .50), int(n * .65), int(n * .80), n]
+    folds = []
+    model_brier_sum = base_brier_sum = model_log_sum = base_log_sum = 0.0
+    total = skipped = 0
+    eps = 1e-9
+    for fold_no, (train_end, test_end) in enumerate(zip(boundaries[:-1], boundaries[1:]), 1):
+        contexts, baseline_counts = _digit_transition_counts(digits, expiry_ticks, train_end)
+        baseline_total = sum(baseline_counts.values())
+        baseline_wins = sum(count for value, count in baseline_counts.items()
+                            if _digit_event(contract_type, value, digit))
+        if baseline_total < 100:
+            folds.append({"fold": fold_no, "training_ticks": train_end,
+                          "test_ticks": test_end-train_end, "scored_windows": 0,
+                          "skipped_windows": max(0, test_end-train_end-expiry_ticks),
+                          "status": "INSUFFICIENT BASELINE HISTORY"})
+            skipped += max(0, test_end-train_end-expiry_ticks)
+            continue
+        p_base = baseline_wins / baseline_total
+        fold_model = fold_base = fold_model_log = fold_base_log = 0.0
+        scored = fold_skipped = 0
+        for index in range(train_end, test_end-expiry_ticks, expiry_ticks+1):
+            context = contexts.get(digits[index], {})
+            context_total = sum(context.values())
+            if context_total < 40:
+                fold_skipped += 1
+                continue
+            context_wins = sum(count for value, count in context.items()
+                               if _digit_event(contract_type, value, digit))
+            p_model = context_wins / context_total
+            observed = 1.0 if _digit_event(contract_type, digits[index+expiry_ticks], digit) else 0.0
+            fold_model += (p_model-observed) ** 2
+            fold_base += (p_base-observed) ** 2
+            fold_model_log -= observed*math.log(max(eps,p_model)) + (1-observed)*math.log(max(eps,1-p_model))
+            fold_base_log -= observed*math.log(max(eps,p_base)) + (1-observed)*math.log(max(eps,1-p_base))
+            scored += 1
+        folds.append({
+            "fold": fold_no, "training_ticks": train_end, "test_ticks": test_end-train_end,
+            "scored_windows": scored, "skipped_windows": fold_skipped,
+            "model_brier_score": round(fold_model/scored, 6) if scored else None,
+            "baseline_brier_score": round(fold_base/scored, 6) if scored else None,
+            "model_log_loss": round(fold_model_log/scored, 6) if scored else None,
+            "baseline_log_loss": round(fold_base_log/scored, 6) if scored else None,
+            "status": "SCORED" if scored else "NO QUALIFYING CONTEXTS",
+        })
+        model_brier_sum += fold_model
+        base_brier_sum += fold_base
+        model_log_sum += fold_model_log
+        base_log_sum += fold_base_log
+        total += scored
+        skipped += fold_skipped
+    model_brier = model_brier_sum/total if total else None
+    base_brier = base_brier_sum/total if total else None
+    model_log = model_log_sum/total if total else None
+    base_log = base_log_sum/total if total else None
+    improved_folds = sum(1 for row in folds if row.get("model_brier_score") is not None
+                         and row["model_brier_score"] < row["baseline_brier_score"])
+    skill = (1-model_brier/base_brier) if model_brier is not None and base_brier else None
+    sufficient = total >= 300 and improved_folds >= 2 and skill is not None and skill > .01
+    return {
+        "symbol": symbol.strip(), "contract_type": contract_type, "digit": digit,
+        "expiry_ticks": expiry_ticks, "method": "three expanding chronological folds; conditional event probability vs training-only unconditional baseline",
+        "folds": folds, "scored_windows": total, "skipped_windows": skipped,
+        "model_brier_score": round(model_brier, 6) if model_brier is not None else None,
+        "baseline_brier_score": round(base_brier, 6) if base_brier is not None else None,
+        "model_log_loss": round(model_log, 6) if model_log is not None else None,
+        "baseline_log_loss": round(base_log, 6) if base_log is not None else None,
+        "brier_skill_score": round(skill, 6) if skill is not None else None,
+        "folds_better_than_baseline": improved_folds,
+        "status": "MODEL OUTPERFORMS BASELINE IN THIS SAMPLE — RESEARCH ONLY" if sufficient else "NO RELIABLE IMPROVEMENT OVER BASELINE",
+        "signal": "NO TRADE", "estimated_win_probability": None,
+        "mode": "research_only",
+        "limitations": [
+            "Brier score and log loss assess probability forecasts; they are not contract win rates or profitability.",
+            "Each fold trains only on earlier ticks; the same downloaded market history is reused across folds.",
+            "The unconditional baseline is evaluated on the same eligible windows as the conditional model.",
+            "No Deriv proposal payout, stake, spread, slippage, or execution is included.",
+            "A better score in this sample does not establish a future edge; NO TRADE remains mandatory.",
+        ],
+    }
+}
