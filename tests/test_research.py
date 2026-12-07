@@ -194,5 +194,22 @@ class ResearchEngineTests(unittest.TestCase):
         self.assertFalse(result["validated_edge"])
 
 
+    def test_higher_lower_holdout_engine_reports_no_edge_on_flat_market(self):
+        ticks = [{"epoch": i, "quote": "100.00"} for i in range(800)]
+        result = backtest_higher_lower_strategy("TEST", ticks, "CALL", 5, 0.0, 2)
+        self.assertEqual(result["status"], "NO VALIDATED EDGE")
+        self.assertIsNone(result["strategy_win_rate_percent"])
+        self.assertEqual(result["signals_tested"], 0)
+
+    def test_higher_lower_rejects_wrong_barrier_side(self):
+        ticks = [{"epoch": i, "quote": str(100 + i * 0.01)} for i in range(800)]
+        with self.assertRaisesRegex(ValueError, "Barrier offset"):
+            backtest_higher_lower_strategy("TEST", ticks, "CALL", 5, -0.1, 2)
+
+    def test_higher_lower_requires_timestamped_ticks(self):
+        with self.assertRaisesRegex(ValueError, "timestamped ticks"):
+            backtest_higher_lower_strategy("TEST", [], "PUT", 5, 0.0, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
