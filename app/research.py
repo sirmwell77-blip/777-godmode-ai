@@ -674,7 +674,7 @@ def backtest_digit_strategy(symbol: str, raw_ticks: Any, contract_type: str,
             "A detected edge is a research result, not a guaranteed future win probability.",
             "Only the first 70% is used to fit the conditional digit-transition model; the final 30% is held out.",
             "Payout, proposal price, stake, execution, and expected value are not included.",
-            "A longer multi-session archive and repeated walk-forward tests are required before any forecast percentage is published.",
+            "Walk-forward folds are shown separately; a longer multi-session archive is still required before any forecast percentage is published.",
         ],
     }
 
@@ -685,7 +685,7 @@ def backtest_digit_walk_forward(symbol: str, raw_ticks: Any, contract_type: str,
                                 pip_size: int = 2) -> dict[str, Any]:
     """Three expanding-window, chronological out-of-sample folds for digit strategies."""
     # Reuse the strict input validation and digit extraction from the primary holdout.
-    base = backtest_digit_strategy(symbol, raw_ticks, contract_type, expiry_ticks, digit, pip_size)
+    backtest_digit_strategy(symbol, raw_ticks, contract_type, expiry_ticks, digit, pip_size)
     ticks = _validated_digit_ticks(raw_ticks, pip_size)
     digits = [row["digit"] for row in ticks]
     n = len(digits)
