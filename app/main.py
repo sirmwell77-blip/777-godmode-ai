@@ -332,7 +332,7 @@ async def bot_payout_economics(bot_id: int, request: Request):
     """Fetch a fresh read-only proposal and show its break-even hurdle."""
     user = require_user(request)
     with engine.connect() as connection:
-        bot = connection.execute(text("""SELECT market,contract,expiry_ticks,stake,currency
+        bot = connection.execute(text("""SELECT market,contract,expiry_ticks,stake,currency,digit
           FROM strategy_bots WHERE id=:b AND user_id=:u"""),
           {"b":bot_id,"u":user["id"]}).mappings().first()
     if not bot:
