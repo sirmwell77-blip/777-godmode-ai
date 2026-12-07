@@ -211,6 +211,22 @@ class ResearchEngineTests(unittest.TestCase):
             backtest_higher_lower_strategy("TEST", [], "PUT", 5, 0.0, 2)
 
 
+class DigitWalkForwardTests(unittest.TestCase):
+    def test_walk_forward_uses_three_ordered_expanding_folds(self):
+        from app.research import backtest_digit_walk_forward
+        ticks=[{"epoch":i,"quote":f"100.0{i % 2}"} for i in range(1200)]
+        result=backtest_digit_walk_forward("TEST",ticks,"DIGITMATCH",1,1,2)
+        self.assertEqual(len(result["folds"]),3)
+        self.assertEqual([f["fold"] for f in result["folds"]],[1,2,3])
+        self.assertEqual(result["evaluation_windows"],
+                         sum(f["evaluation_windows"] for f in result["folds"]))
+        self.assertEqual(result["qualified_signals"]+result["skipped_windows"],
+                         result["evaluation_windows"])
+        self.assertEqual(result["mode"],"research_only")
+        self.assertIn("NO TRADE",result["status"])
+        self.assertIsNone(result["historical_win_rate_percent"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
