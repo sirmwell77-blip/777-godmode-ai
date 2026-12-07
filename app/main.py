@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
+from app.tick_collector import run_public_tick_collector
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -74,6 +75,8 @@ def db_init():
           created_at TEXT NOT NULL)"""))
 db_init()
 PAPER_TASKS = {}
+TICK_COLLECTOR_TASKS = {}
+TICK_COLLECTOR_USERS = {}
 
 # A process restart cannot safely resume an in-memory market stream.
 with engine.begin() as _c:
@@ -792,6 +795,70 @@ def research_higher_lower_backtest(request: Request, payload: dict):
     return result
 
 
+
+
+
+@app.get("/api/bots/{bot_id}/collector")
+def get_bot_tick_collector(request: Request, bot_id: int):
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("SELECT market FROM strategy_bots WHERE id=:b AND user_id=:u"),
+                        {"b":bot_id,"u":user["id"]}).first()
+    if not bot:
+        raise HTTPException(404, "Strategy not found.")
+    symbol = bot[0]
+    task = TICK_COLLECTOR_TASKS.get(symbol)
+    owners = TICK_COLLECTOR_USERS.get(symbol, set())
+    active = bool(task and not task.done())
+    return {"symbol":symbol,"active":active,"started_by_this_user":user["id"] in owners,
+            "subscriber_count":len(owners),"batch_size":5000,
+            "source":"Deriv public ticks","account_token_used":False,
+            "live_trading_enabled":False}
+
+
+@app.post("/api/bots/{bot_id}/collector")
+async def control_bot_tick_collector(request: Request, bot_id: int, payload: dict):
+    user = require_user(request)
+    action = payload.get("action")
+    if action not in {"start","stop"}:
+        raise HTTPException(400, "Action must be start or stop.")
+    with engine.connect() as c:
+        bot = c.execute(text("SELECT market FROM strategy_bots WHERE id=:b AND user_id=:u"),
+                        {"b":bot_id,"u":user["id"]}).first()
+    if not bot:
+        raise HTTPException(404, "Strategy not found.")
+    symbol = bot[0]
+    if not re.fullmatch(r"[A-Z0-9_]{2,40}", symbol):
+        raise HTTPException(422, "Saved strategy has an invalid market symbol.")
+    owners = TICK_COLLECTOR_USERS.setdefault(symbol, set())
+    task = TICK_COLLECTOR_TASKS.get(symbol)
+    if action == "start":
+        if task is None or task.done():
+            async def run_and_cleanup():
+                try:
+                    await run_public_tick_collector(engine, symbol)
+                finally:
+                    TICK_COLLECTOR_TASKS.pop(symbol, None)
+                    TICK_COLLECTOR_USERS.pop(symbol, None)
+            task = asyncio.create_task(run_and_cleanup())
+            TICK_COLLECTOR_TASKS[symbol] = task
+        owners.add(user["id"])
+        return {"symbol":symbol,"active":True,"action":"started",
+                "batch_size":5000,"source":"Deriv public ticks",
+                "account_token_used":False,"orders_sent":False,
+                "message":"Continuous public tick collection started. Stop it when you have enough data."}
+    owners.discard(user["id"])
+    if not owners and task and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        TICK_COLLECTOR_TASKS.pop(symbol, None)
+        TICK_COLLECTOR_USERS.pop(symbol, None)
+        active = False
+    else:
+        active = bool(task and not task.done())
+    return {"symbol":symbol,"active":active,"action":"stopped_for_this_user",
+            "message":"Your collection subscription was stopped. The shared public stream remains active only if another user is subscribed.",
+            "orders_sent":False}
 
 @app.get("/api/research/archive")
 def research_archive_collections(request: Request, symbol: Optional[str] = None):
