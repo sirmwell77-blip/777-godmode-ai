@@ -671,7 +671,7 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                         bot.get("expiry_unit","t"),bot.get("barrier_offset",0))
                     unit=bot.get("expiry_unit","t")
                     time_based=unit!="t"
-                    use_proposal_spot=contract in {"CALL","PUT"} and proposal.get("spot") is not None
+                    use_proposal_spot=contract in {"CALL","PUT","HIGHER","LOWER"} and proposal.get("spot") is not None
                     entry_quote=str(proposal.get("spot") if use_proposal_spot else quote_text)
                     entry_epoch=int(proposal.get("spot_time") or epoch) if time_based else epoch
                     fallback_expiry=entry_epoch+int(bot["expiry_ticks"])*{"s":1,"m":60,"h":3600,"d":86400}.get(unit,0)
