@@ -17,6 +17,8 @@ class FreshDatabaseBootstrapTests(unittest.TestCase):
                 self.assertIn("bot_paper_rounds", tables)
                 self.assertIn("market_tick_collections", tables)
                 self.assertIn("market_archive_ticks", tables)
+                self.assertIn("tick_collector_subscriptions", tables)
+                self.assertIn("tick_collector_state", tables)
                 columns = {item["name"] for item in inspect(module.engine).get_columns("bot_paper_rounds")}
                 self.assertTrue({"ask_price", "payout", "currency", "net_profit"}.issubset(columns))
             finally:
