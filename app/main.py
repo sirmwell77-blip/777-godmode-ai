@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import run_public_tick_collector
 from app.research_readiness import assess_market_readiness
@@ -344,6 +344,29 @@ async def bot_payout_economics(bot_id: int, request: Request):
         "expiry_ticks":int(bot["expiry_ticks"]),"currency":bot["currency"],
         "source":"fresh Deriv proposal snapshot","execution_enabled":False,
         "live_trading_enabled":False,"mode":"read_only_research"})
+    return result
+
+
+@app.get("/api/bots/{bot_id}/payout-history")
+async def bot_payout_history(bot_id: int, request: Request):
+    """Report stored proposal snapshots paired with completed paper outcomes."""
+    user=require_user(request)
+    with engine.connect() as connection:
+        bot=connection.execute(text("SELECT id,market,contract,expiry_ticks,currency,stake FROM strategy_bots WHERE id=:b AND user_id=:u"),
+            {"b":bot_id,"u":user["id"]}).mappings().first()
+        if not bot:
+            raise HTTPException(404,"Saved strategy not found.")
+        rows=connection.execute(text("""SELECT ask_price,payout,net_profit,outcome
+            FROM bot_paper_rounds WHERE bot_id=:b AND user_id=:u
+            AND ask_price IS NOT NULL AND payout IS NOT NULL AND net_profit IS NOT NULL
+            ORDER BY created_at DESC,id DESC LIMIT 5000"""),
+            {"b":bot_id,"u":user["id"]}).mappings().all()
+    history=[dict(row,stake=bot["stake"]) for row in rows]
+    result=summarize_payout_history(history,minimum_sample=100)
+    result.update({"bot_id":bot_id,"market":bot["market"],"contract":bot["contract"],
+        "expiry_ticks":int(bot["expiry_ticks"]),"currency":bot["currency"],
+        "source":"stored proposal snapshots paired with completed paper replay outcomes",
+        "mode":"historical_paper_research","execution_enabled":False,"live_trading_enabled":False})
     return result
 
 
