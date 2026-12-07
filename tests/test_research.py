@@ -139,9 +139,10 @@ class ResearchEngineTests(unittest.TestCase):
         ticks = [{"epoch": i, "quote": "100.01"} for i in range(30)]
         result = backtest_digital_contract("TEST", ticks, "DIGITODD", 1, pip_size=2)
         self.assertEqual(result["status"], "INSUFFICIENT SAMPLE — RATE HIDDEN")
-        if result["qualified_signals"] < 100:
+        if result["decided_contracts"] < result["minimum_sample_for_rate"]:
             self.assertIsNone(result["historical_win_rate_percent"])
         else:
+            self.assertIsNotNone(result["historical_win_rate_percent"])
             self.assertGreaterEqual(result["historical_win_rate_percent"], 0)
 
     def test_digital_tick_backtest_requires_barrier(self):
@@ -227,7 +228,11 @@ class DigitWalkForwardTests(unittest.TestCase):
                          result["evaluation_windows"])
         self.assertEqual(result["mode"],"research_only")
         self.assertEqual(result["signal"],"NO TRADE")
-        self.assertIsNone(result["historical_win_rate_percent"])
+        if result["qualified_signals"] < 100:
+            self.assertIsNone(result["historical_win_rate_percent"])
+        else:
+            self.assertIsNotNone(result["historical_win_rate_percent"])
+            self.assertGreaterEqual(result["historical_win_rate_percent"], 0)
 
 
 if __name__ == "__main__":
