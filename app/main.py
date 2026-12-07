@@ -249,6 +249,87 @@ def list_bots(request: Request):
           {"u": user["id"]}).mappings().all()
     return {"bots": [dict(row) for row in rows], "execution_enabled": False}
 
+@app.get("/api/bots/recovery-status")
+def bot_recovery_status(request: Request):
+    user = require_user(request)
+    # Recovery is deliberately limited to the previously verified orphan group:
+    # strategy id 1, market 1HZ100V, DIGITUNDER, 2 ticks, 1 USD stake.
+    with engine.connect() as c:
+        existing = c.execute(text("SELECT id FROM strategy_bots WHERE id=1")).first()
+        own_rounds = c.execute(text(
+            "SELECT COUNT(*) FROM bot_paper_rounds WHERE user_id=:u AND bot_id=1"
+        ), {"u": user["id"]}).scalar_one()
+        foreign_rounds = c.execute(text(
+            "SELECT COUNT(*) FROM bot_paper_rounds WHERE bot_id=1 AND user_id<>:u"
+        ), {"u": user["id"]}).scalar_one()
+    recoverable = existing is None and own_rounds > 0 and foreign_rounds == 0
+    return {
+        "recoverable": bool(recoverable),
+        "strategy_id": 1 if recoverable else None,
+        "orphaned_rounds": int(own_rounds),
+        "strategy": {
+            "name": "My research strategy", "market": "1HZ100V",
+            "contract": "DIGITUNDER", "expiry_ticks": 2, "stake": 1,
+            "currency": "USD", "max_session_loss_stakes": 2,
+            "take_profit_stakes": 3, "max_consecutive_rounds": 20,
+            "digit": 5
+        } if recoverable else None,
+        "message": ("A previous strategy record is missing, but its paper history remains."
+                    if recoverable else "No safe strategy recovery is currently available."),
+        "execution_enabled": False,
+        "live_trading_enabled": False
+    }
+
+
+@app.post("/api/bots/recover-previous")
+def recover_previous_bot(request: Request):
+    user = require_user(request)
+    uid = user["id"]
+    with engine.begin() as c:
+        # Recheck every condition inside the write transaction. Never overwrite a row.
+        existing = c.execute(text("SELECT id,user_id FROM strategy_bots WHERE id=1")).mappings().first()
+        if existing:
+            raise HTTPException(409, "Strategy ID 1 is already occupied. Nothing was changed.")
+        own_rounds = c.execute(text(
+            "SELECT COUNT(*) FROM bot_paper_rounds WHERE user_id=:u AND bot_id=1"
+        ), {"u": uid}).scalar_one()
+        foreign_rounds = c.execute(text(
+            "SELECT COUNT(*) FROM bot_paper_rounds WHERE bot_id=1 AND user_id<>:u"
+        ), {"u": uid}).scalar_one()
+        if int(own_rounds or 0) < 1 or int(foreign_rounds or 0) != 0:
+            raise HTTPException(409, "Orphaned history could not be safely verified. No data was changed.")
+        params = {
+            "id": 1, "u": uid, "name": "My research strategy",
+            "market": "1HZ100V", "contract": "DIGITUNDER",
+            "expiry": 2, "stake": 1.0, "loss": 2, "rounds": 20,
+            "take_profit": 3.0, "digit": 5, "currency": "USD",
+            "rule": ("Recovered configuration. Original entry-rule text was not present in the "
+                     "orphaned round records; historical rounds were unfiltered replay, not a validated signal."),
+            "created": now()
+        }
+        c.execute(text("""INSERT INTO strategy_bots
+            (id,user_id,name,market,contract,expiry_ticks,stake,
+             max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,
+             digit,currency,entry_rule,mode,created_at)
+            VALUES (:id,:u,:name,:market,:contract,:expiry,:stake,
+                    :loss,:rounds,:take_profit,:digit,:currency,:rule,
+                    'paper_research',:created)"""), params)
+        if engine.dialect.name == "postgresql":
+            c.execute(text("""SELECT setval(
+                pg_get_serial_sequence('strategy_bots','id'),
+                GREATEST((SELECT COALESCE(MAX(id),1) FROM strategy_bots),1), true
+            )"""))
+    return {
+        "recovered": True, "bot_id": 1, "reconnected_paper_rounds": int(own_rounds),
+        "archives_modified": False, "paper_session_started": False,
+        "execution_enabled": False, "live_trading_enabled": False,
+        "message": "Strategy configuration restored and its existing paper history reconnected. "
+                   "No rounds or archives were edited; no session or order was started.",
+        "warning": "The 39 historical rounds (or current verified count) were unfiltered replay, "
+                   "not evidence of a validated strategy edge. The original entry-rule text was unavailable."
+    }
+
+
 @app.post("/api/bots")
 def save_bot(request: Request, payload: dict):
     user = require_user(request)
