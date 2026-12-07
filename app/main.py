@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_higher_lower_strategy
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -789,3 +789,55 @@ def research_higher_lower_backtest(request: Request, payload: dict):
         raise HTTPException(422, str(exc))
     return result
 
+
+
+@app.post("/api/bots/{bot_id}/backtest")
+async def bot_strategy_backtest(bot_id: int, request: Request):
+    """Run a read-only chronological holdout replay over public Deriv tick history."""
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("""SELECT market,contract,expiry_ticks,digit FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+    if not bot:
+        raise HTTPException(404, "Saved strategy not found.")
+    if bot["contract"] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        raise HTTPException(422, "This contract is not supported by the current holdout engine.")
+    uri = "wss://api.derivws.com/trading/v1/options/ws/public"
+    try:
+        async with websockets.connect(uri, open_timeout=12, close_timeout=3, max_size=2**20) as ws:
+            await ws.send(json.dumps({"ticks_history":bot["market"],"adjust_start_time":1,
+              "count":5000,"end":"latest","style":"ticks","req_id":7771}))
+            while True:
+                raw = await asyncio.wait_for(ws.recv(), timeout=20)
+                message = json.loads(raw)
+                if message.get("error"):
+                    raise RuntimeError(str(message["error"].get("message","History unavailable"))[:180])
+                if message.get("req_id") not in (None,7771) and message.get("msg_type") != "history":
+                    continue
+                history = message.get("history")
+                if isinstance(history,dict):
+                    prices, times = history.get("prices"), history.get("times")
+                    if not isinstance(prices,list) or not isinstance(times,list) or len(prices)!=len(times):
+                        raise RuntimeError("Deriv returned an incomplete historical tick series.")
+                    ticks=[{"quote":q,"epoch":t} for q,t in zip(prices,times)]
+                    break
+    except Exception as exc:
+        logger.warning("Bot holdout history failed for user %s bot %s: %s",user["id"],bot_id,exc)
+        raise HTTPException(502, "Could not retrieve public historical ticks from Deriv. Please retry shortly.")
+    if len(ticks)<500:
+        raise HTTPException(422, f"Only {len(ticks)} historical ticks returned; at least 500 are required.")
+    try:
+        from decimal import Decimal
+        pip_size=max((max(0,-Decimal(str(q)).as_tuple().exponent) for q in (t["quote"] for t in ticks)),default=2)
+        pip_size=min(pip_size,10)
+        if bot["contract"] in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+            result=backtest_digit_strategy(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
+        else:
+            result=backtest_bot_directional_baseline(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),pip_size)
+    except (ValueError,TypeError) as exc:
+        raise HTTPException(422,str(exc))
+    result["source"]="Deriv public ticks_history"
+    result["ticks_received"]=len(ticks)
+    result["strategy_id"]=bot_id
+    result["execution_enabled"]=False
+    return result
