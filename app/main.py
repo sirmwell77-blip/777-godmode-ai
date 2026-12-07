@@ -58,16 +58,16 @@ def db_init():
             c.execute(text("ALTER TABLE strategy_bots ADD COLUMN take_profit_stakes REAL NOT NULL DEFAULT 3"))
         if "currency" not in bot_columns:
             c.execute(text("ALTER TABLE strategy_bots ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'"))
-        round_columns = {col["name"] for col in inspect(engine).get_columns("bot_paper_rounds")}
-        for column, definition in {"ask_price":"REAL","payout":"REAL","currency":"TEXT","net_profit":"REAL"}.items():
-            if column not in round_columns:
-                c.execute(text(f"ALTER TABLE bot_paper_rounds ADD COLUMN {column} {definition}"))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS bot_paper_rounds (
           id {id_type}, user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL,
           session_id INTEGER NOT NULL, round_number INTEGER NOT NULL,
           entry_quote TEXT NOT NULL, exit_quote TEXT NOT NULL,
           entry_epoch INTEGER NOT NULL, exit_epoch INTEGER NOT NULL,
           outcome TEXT NOT NULL, result_r REAL NOT NULL, created_at TEXT NOT NULL)"""))
+        round_columns = {col["name"] for col in inspect(engine).get_columns("bot_paper_rounds")}
+        for column, definition in {"ask_price":"REAL","payout":"REAL","currency":"TEXT","net_profit":"REAL"}.items():
+            if column not in round_columns:
+                c.execute(text(f"ALTER TABLE bot_paper_rounds ADD COLUMN {column} {definition}"))
         create_tick_archive_tables(c, id_type)
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS learning_notes (
           id {id_type}, trade_id INTEGER NOT NULL, category TEXT, review TEXT,
