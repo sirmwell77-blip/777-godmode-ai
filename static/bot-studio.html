@@ -33,7 +33,7 @@ const $=id=>document.getElementById(id);let saved=[];let editingBotId=null;
 const templates={
  trend:{contract:"CALL",rule:"Paper baseline only: evaluate whether expiry quote finishes above entry. Entry notes are not interpreted by the runner; validate a signal separately."},
  digit:{contract:"DIGITOVER",rule:"Evaluate the selected digit condition against a chronological training/holdout sample. Never forecast from raw frequency alone."},
- barrier:{contract:"PUT",rule:"Paper baseline only: evaluate whether expiry quote finishes below entry. Entry notes are not interpreted by the runner; validate a signal separately."}
+ barrier:{contract:"LOWER",rule:"Paper barrier baseline only: evaluate whether expiry quote finishes below the configured lower barrier. Set a non-zero signed barrier offset; validate the outcome on a chronological holdout."}
 };
 function payload(){return {name:$("bot-name").value.trim(),market:$("bot-market").value.trim().toUpperCase(),contract:$("bot-contract").value,expiry_ticks:Number($("bot-expiry").value),expiry_unit:$("bot-expiry-unit").value,barrier_offset:Number($("bot-barrier-offset").value||0),stake:Number($("bot-stake").value),max_session_loss_stakes:Number($("bot-max-loss").value),take_profit_stakes:Number($("bot-take-profit").value),max_consecutive_rounds:Number($("bot-max-rounds").value),digit:Number($("bot-digit").value),currency:$("bot-currency").value,entry_rule:$("bot-rule").value.trim(),mode:"paper_research"}}
 function status(id,msg){$(id).textContent=msg}
@@ -74,7 +74,7 @@ function updateContractRules(meta){
  $("bot-expiry").max=({t:1000,s:86400,m:1440,h:24,d:7}[expiryUnit]||1000);
  const digitTypes=new Set(["DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"]);
  const isDigit=!!meta&&digitTypes.has(meta.contract_type);
- const isDirectional=!!meta&&["CALL","PUT"].includes(meta.contract_type);
+ const isDirectional=!!meta&&["CALL","PUT","HIGHER","LOWER"].includes(meta.contract_type);
  $("digit-barrier-field").hidden=!isDigit;
  $("bot-digit").disabled=!isDigit;
  $("bot-digit").required=isDigit;
@@ -85,6 +85,8 @@ function updateContractRules(meta){
  const barrierNote=$("barrier-rule-status");
  if(!meta){barrierNote.textContent="Contract rules unavailable until Deriv contract discovery succeeds.";}
  else if(isDigit){barrierNote.textContent="A digit barrier is required (0–9); digit contracts use tick expiry in this release.";}
+ else if(["HIGHER","LOWER"].includes(meta.contract_type)){barrierNote.textContent=meta.contract_type+" requires a non-zero signed barrier offset. Deriv proposal validation is mandatory.";}
+ else if(["CALL","PUT"].includes(meta.contract_type)){barrierNote.textContent="Optional signed barrier offset for "+meta.contract_type+"; proposal validation is mandatory.";}
  else{barrierNote.textContent="No digit target is used for "+meta.contract_type+".";}
  const min=meta?parseDerivDuration(meta.min_contract_duration):null;
  const max=meta?parseDerivDuration(meta.max_contract_duration):null;
@@ -100,7 +102,7 @@ async function loadDerivContracts(preferredContract=null){
   const response=await fetch("/api/markets/"+encodeURIComponent(market)+"/contracts",{credentials:"same-origin"});
   const data=await response.json();if(!response.ok)throw Error(data.detail||"Deriv contract list unavailable");
   const contracts=data.contracts||[];if(!contracts.length)throw Error("Deriv returned no available contracts for "+market+".");
-  const supported=new Set(["UPORDOWN","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF","CALL","PUT"]);
+  const supported=new Set(["UPORDOWN","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF","CALL","PUT","HIGHER","LOWER"]);
   select.replaceChildren();let selectable=0;
   contracts.forEach(item=>{const option=document.createElement("option");option.value=item.contract_type;
    option.textContent=item.label+" ("+item.contract_type+")"+(supported.has(item.contract_type)?"":" · not supported by this builder yet");
