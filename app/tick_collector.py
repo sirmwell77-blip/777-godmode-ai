@@ -14,7 +14,7 @@ from app.tick_archive import save_tick_collection
 
 logger = logging.getLogger("godmode.tick_collector")
 PUBLIC_TICK_URI = "wss://api.derivws.com/trading/v1/options/ws/public"
-BATCH_SIZE = 5000
+BATCH_SIZE = 1500
 
 
 def complete_batch_prefix(buffer, next_epoch, batch_size=BATCH_SIZE):
