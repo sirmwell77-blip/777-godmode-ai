@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_higher_lower_strategy
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
 TRACKING_TOKEN = os.getenv("DERIV_TRACKING_TOKEN", "MG9M")
@@ -448,3 +448,17 @@ def admin(request: Request):
     return [dict(r) for r in rows]
 
 # Admin bootstrap is intentionally an offline SQL/environment operation, not a public signup flag.
+
+@app.post("/api/research/higher-lower-backtest")
+def research_higher_lower_backtest(request: Request, payload: dict):
+    require_user(request)
+    try:
+        result = backtest_higher_lower_strategy(
+            payload.get("symbol", ""), payload.get("ticks"),
+            payload.get("contract_type", ""), payload.get("expiry_ticks", 5),
+            payload.get("barrier_offset", 0.0), payload.get("pip_size", 2)
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc))
+    return result
+
