@@ -271,3 +271,24 @@ def compare_strategy_histories(records, minimum_sample=100):
             "Paper outcomes do not establish independent sessions, future probabilities, real fills or profitability.",
             "No forecast probability, forward expected value or trading recommendation is produced.",
         ],"execution_enabled":False,"live_trading_enabled":False}
+
+
+def paper_entry_gate():
+    """Fail closed until a contract-specific entry signal is validated.
+
+    The current runner has no executable entry-rule evaluator. It must not
+    open simulated positions on every tick and label those outcomes strategy
+    performance. This gate is intentionally closed for all contracts.
+    """
+    return {
+        "allowed": False,
+        "signal": "NO TRADE",
+        "status": "ENTRY SIGNAL NOT VALIDATED",
+        "reason": (
+            "Saved entry-rule notes are descriptive only. No executable "
+            "contract-specific signal has passed chronological holdout and "
+            "non-overlapping archive validation."
+        ),
+        "execution_enabled": False,
+        "live_trading_enabled": False,
+    }
