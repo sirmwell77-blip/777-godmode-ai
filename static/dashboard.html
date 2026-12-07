@@ -140,7 +140,7 @@
   let ws,done=false,timer;
   const finish=()=>{if(done)return;done=true;clearTimeout(timer);btn.disabled=false;try{ws&&ws.close()}catch(e){}};
   try{
-   ws=new WebSocket('wss://api.derivws.com/trading/v1/options/ws/public');
+   ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/deriv/public-feed');
    timer=setTimeout(()=>{finish();output.textContent='Deriv quote timed out. Try again.'},12000);
    ws.onerror=()=>{finish();output.textContent='Could not connect to Deriv proposal feed.'};
    ws.onopen=()=>ws.send(JSON.stringify({contracts_for:symbol,req_id:778}));
@@ -220,7 +220,7 @@
 })();
 Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json())]).then(([h,u])=>{document.getElementById('status').textContent='Service '+h.status+' · Database '+h.database+' · '+h.mode+' mode · Live trading disabled';document.getElementById('account').textContent='Signed in as '+u.email;document.getElementById('deriv-status').textContent=u.deriv_connected?'Deriv connected · '+(u.deriv_loginid||'Account linked'):'No Deriv account connected yet.'}).catch(()=>{document.getElementById('status').textContent='Unable to load account or service status.'});
 (()=>{
- const endpoint='wss://api.derivws.com/trading/v1/options/ws/public';
+ const endpoint=(location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/deriv/public-feed';
  const select=document.getElementById('market-symbol'), status=document.getElementById('scanner-status'), price=document.getElementById('quote-price'), name=document.getElementById('quote-name'), stamp=document.getElementById('quote-time'), button=document.getElementById('scanner-connect');
  let socket=null, markets=[], reconnectTimer=null, selected='', candles=[], tickHistory=[], pipSize=2, activeCandle=null, tickSubscriptionId=null, marketGeneration=0, analysisPending=false, lastTickAt=0, feedLive=false;
  function setStatus(s){status.textContent=s}
