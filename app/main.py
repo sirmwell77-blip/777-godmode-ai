@@ -841,7 +841,7 @@ def bot_archive_validation(bot_id: int, request: Request):
     try:
         result = backtest_digit_archive_sessions(
             bot["market"], collections, bot["contract"], int(bot["expiry_ticks"]),
-            int(bot["digit"]), int(metadata[0]["pip_size"]) if metadata else 2
+            int(bot["digit"]), (max({row["pip_size"] for row in metadata}, key=lambda value: sum(1 for row in metadata if row["pip_size"] == value)) if metadata else 2)
         )
     except (ValueError,TypeError) as exc:
         raise HTTPException(422,str(exc))
