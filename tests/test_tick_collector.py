@@ -1,0 +1,28 @@
+import unittest
+
+from app.tick_collector import complete_batch_prefix
+
+
+class TickCollectorBatchTests(unittest.TestCase):
+    def test_full_batch_flushes_only_when_next_epoch_is_later(self):
+        rows = [{"epoch": i // 2, "quote": str(100 + i)} for i in range(5000)]
+        # Last archived epoch is 2499; next epoch 2500 begins a new time window.
+        batch, remainder = complete_batch_prefix(rows, 2500)
+        self.assertEqual(len(batch), 5000)
+        self.assertEqual(remainder, [])
+
+    def test_same_second_boundary_does_not_split_overlapping_windows(self):
+        rows = [{"epoch": 100, "quote": str(100 + i)} for i in range(5000)]
+        batch, remainder = complete_batch_prefix(rows, 100)
+        self.assertEqual(batch, [])
+        self.assertEqual(len(remainder), 5000)
+
+    def test_incomplete_batch_is_retained(self):
+        rows = [{"epoch": i, "quote": str(100 + i)} for i in range(4999)]
+        batch, remainder = complete_batch_prefix(rows, 5000)
+        self.assertEqual(batch, [])
+        self.assertEqual(remainder, rows)
+
+
+if __name__ == "__main__":
+    unittest.main()
