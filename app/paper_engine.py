@@ -224,3 +224,50 @@ def summarize_payout_history(rounds, minimum_sample=100):
             "No live orders are placed; this result is not a trading recommendation.",
         ],
     }
+
+def compare_strategy_histories(records, minimum_sample=100):
+    """Compare saved strategies only inside matching market/expiry/currency cohorts."""
+    from collections import defaultdict
+    cohorts=defaultdict(lambda: defaultdict(list))
+    metadata={}
+    for record in records:
+        try:
+            bot_id=int(record["bot_id"])
+            market=str(record["market"])
+            contract=str(record["contract"])
+            expiry=int(record["expiry_ticks"])
+            currency=str(record["currency"])
+            stake=record["stake"]
+            cohort=(market,expiry,currency)
+            metadata[(cohort,bot_id)]={"bot_id":bot_id,"name":str(record.get("name") or f"Strategy {bot_id}"),
+                "market":market,"contract":contract,"expiry_ticks":expiry,"currency":currency}
+            cohorts[cohort][bot_id].append({"ask_price":record.get("ask_price"),
+                "payout":record.get("payout"),"net_profit":record.get("net_profit"),
+                "outcome":record.get("outcome"),"stake":stake})
+        except (KeyError,TypeError,ValueError):
+            continue
+    output=[]
+    for (market,expiry,currency), strategies in sorted(cohorts.items()):
+        comparisons=[]
+        for bot_id, rounds in strategies.items():
+            summary=summarize_payout_history(rounds,minimum_sample=minimum_sample)
+            comparisons.append({**metadata[((market,expiry,currency),bot_id)],**summary,
+                "rank":None,"comparison_basis":"same market, expiry and currency; distinct saved strategy configurations"})
+        qualified=[x for x in comparisons if x["sample_count"]>=minimum_sample and x.get("realized_roi_percent") is not None]
+        qualified.sort(key=lambda x:(x["realized_roi_percent"],x["realized_net_profit"]),reverse=True)
+        for rank,item in enumerate(qualified,1): item["rank"]=rank
+        output.append({"market":market,"expiry_ticks":expiry,"currency":currency,
+            "strategy_count":len(comparisons),"qualified_strategy_count":len(qualified),
+            "ranking_status":"DESCRIPTIVE PAPER RESULTS ONLY" if qualified else "NO STRATEGY HAS THE MINIMUM SAMPLE",
+            "strategies":sorted(comparisons,key=lambda x:(x["rank"] is None,x["rank"] or 999,x["name"]))})
+    return {"cohorts":output,"minimum_rounds_per_strategy":minimum_sample,
+        "forward_expected_value":None,"signal":"NO TRADE",
+        "status":"HISTORICAL COMPARISON — NOT A FUTURE PERFORMANCE RANKING",
+        "limitations":[
+            "Strategies are compared only when market, expiry and currency match.",
+            "Ranking uses realized paper replay ROI from contemporaneous proposal snapshots.",
+            "Different cohorts are not directly ranked against one another.",
+            "At least the minimum completed priced rounds are required per strategy.",
+            "Paper outcomes do not establish independent sessions, future probabilities, real fills or profitability.",
+            "No forecast probability, forward expected value or trading recommendation is produced.",
+        ],"execution_enabled":False,"live_trading_enabled":False}
