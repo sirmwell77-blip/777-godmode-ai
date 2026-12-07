@@ -21,7 +21,7 @@ def last_digit(quote, pip_size):
     return abs(integer) % 10
 
 
-def evaluate_contract(contract_type, entry_quote, exit_quote, entry_digit=None, target_digit=5, pip_size=2):
+def evaluate_contract(contract_type, entry_quote, exit_quote, entry_digit=None, target_digit=5, pip_size=2, barrier_offset=0.0):
     contract = str(contract_type).upper()
     if contract not in SUPPORTED_PAPER_CONTRACTS:
         raise ValueError("This paper runner supports CALL, PUT and four digit contracts only; UPORDOWN has no direction configured.")
@@ -32,10 +32,19 @@ def evaluate_contract(contract_type, entry_quote, exit_quote, entry_digit=None, 
         raise ValueError("Entry and exit quotes must be valid numbers.")
     if not entry.is_finite() or not exit_.is_finite():
         raise ValueError("Entry and exit quotes must be finite.")
+    try:
+        offset = Decimal(str(barrier_offset))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Barrier offset must be a finite number.")
+    if not offset.is_finite():
+        raise ValueError("Barrier offset must be a finite number.")
+    if contract in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and offset != 0:
+        raise ValueError("Barrier offsets are supported only for CALL/PUT in this paper engine.")
+    threshold = entry + offset
     if contract == "CALL":
-        won = exit_ > entry
+        won = exit_ > threshold
     elif contract == "PUT":
-        won = exit_ < entry
+        won = exit_ < threshold
     else:
         digit = last_digit(exit_quote, pip_size)
         target = int(target_digit)
@@ -77,38 +86,70 @@ def payout_aware_result(outcome, ask_price, payout, stake):
     return {"net_profit":float(net),"result_r":float(net/amount)}
 
 
-def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_ticks, pip_size=2):
-    """Chronological 70/30 holdout baseline for CALL/PUT, not a signal strategy."""
+def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_ticks,
+                                      pip_size=2, expiry_unit="t", barrier_offset=0.0):
+    """Chronological 70/30 holdout baseline using tick or elapsed-time expiry.
+
+    Time expiries resolve to the first observed tick at or after the target epoch.
+    Windows are non-overlapping and use the same entry-relative barrier rule as
+    the paper runner. This remains an unconditional baseline, not a signal.
+    """
     import math
+    from bisect import bisect_left
+    from decimal import Decimal, InvalidOperation
     if contract_type not in {"CALL", "PUT"}:
         raise ValueError("Directional baseline supports CALL and PUT only.")
     if not isinstance(symbol, str) or not symbol.strip() or len(symbol)>40:
         raise ValueError("A valid market symbol is required.")
-    if not isinstance(expiry_ticks,int) or isinstance(expiry_ticks,bool) or not 1<=expiry_ticks<=1000:
-        raise ValueError("Expiry must be a whole number from 1 to 1000 ticks.")
+    if not isinstance(expiry_ticks,int) or isinstance(expiry_ticks,bool) or expiry_ticks<1:
+        raise ValueError("Expiry value must be a positive whole number.")
+    unit=str(expiry_unit or "t").lower()
+    limits={"t":1000,"s":86400,"m":1440,"h":24,"d":7}
+    if unit not in limits or expiry_ticks>limits[unit]:
+        raise ValueError("Expiry must use ticks, seconds, minutes, hours or days within supported limits.")
+    if unit=="t" and expiry_ticks<1:
+        raise ValueError("Tick expiry must be positive.")
     if not isinstance(pip_size,int) or isinstance(pip_size,bool) or not 0<=pip_size<=10:
         raise ValueError("Invalid market pip precision.")
+    try:
+        offset=Decimal(str(barrier_offset))
+    except (InvalidOperation,TypeError,ValueError):
+        raise ValueError("Barrier offset must be a finite number.")
+    if not offset.is_finite() or abs(offset)>Decimal("1000000000"):
+        raise ValueError("Barrier offset must be finite and within safe numeric bounds.")
     if not isinstance(raw_ticks,list) or len(raw_ticks)>5000:
         raise ValueError("Supply between 1 and 5000 historical ticks.")
-    from decimal import Decimal, InvalidOperation
-    ticks=[]
-    previous=-math.inf
+    ticks=[]; previous=-math.inf
     for i,row in enumerate(raw_ticks):
         if not isinstance(row,dict): raise ValueError(f"Tick {i+1} is invalid.")
         try: q=Decimal(str(row["quote"])); epoch=float(row.get("epoch",i))
         except (KeyError,InvalidOperation,TypeError,ValueError): raise ValueError(f"Tick {i+1} has invalid quote or epoch.")
         if not q.is_finite() or q<=0 or not math.isfinite(epoch) or epoch<previous:
             raise ValueError("Ticks must have finite positive quotes and non-decreasing timestamps.")
-        ticks.append((float(q),epoch)); previous=epoch
+        ticks.append((q,epoch)); previous=epoch
+    if len(ticks)<10:
+        raise ValueError("Not enough timestamped ticks for a chronological holdout.")
+    epochs=[x[1] for x in ticks]
     split=int(len(ticks)*0.70)
-    if split<=expiry_ticks or len(ticks)-split<=expiry_ticks:
-        raise ValueError("Not enough training and holdout ticks for this expiry.")
+    seconds={"s":1,"m":60,"h":3600,"d":86400}.get(unit)
+    def expiry_index(index, boundary):
+        if unit=="t":
+            target=index+expiry_ticks
+            return target if target<boundary else None
+        target_epoch=epochs[index]+expiry_ticks*seconds
+        found=bisect_left(epochs,target_epoch,index+1,boundary)
+        return found if found<boundary else None
     def outcome_rate(start,end):
-        wins=losses=0
-        for i in range(start,end-expiry_ticks,expiry_ticks):
-            won=(ticks[i+expiry_ticks][0]>ticks[i][0]) if contract_type=="CALL" else (ticks[i+expiry_ticks][0]<ticks[i][0])
+        wins=losses=0; cursor=start
+        while cursor<end:
+            exit_index=expiry_index(cursor,end)
+            if exit_index is None: break
+            threshold=ticks[cursor][0]+offset
+            exit_quote=ticks[exit_index][0]
+            won=exit_quote>threshold if contract_type=="CALL" else exit_quote<threshold
             if won: wins+=1
             else: losses+=1
+            cursor=exit_index
         n=wins+losses
         if not n:return wins,losses,None,None
         z=1.96; p=wins/n; den=1+z*z/n
@@ -118,8 +159,12 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
     tw,tl,tr,tci=outcome_rate(0,split)
     hw,hl,hr,hci=outcome_rate(split,len(ticks))
     n=hw+hl
-    return {"symbol":symbol.strip(),"contract_type":contract_type,"expiry_ticks":expiry_ticks,
-      "method":"70% chronological training / 30% unseen holdout; non-overlapping expiry windows",
+    unit_label={"t":"ticks","s":"seconds","m":"minutes","h":"hours","d":"days"}[unit]
+    return {"symbol":symbol.strip(),"contract_type":contract_type,
+      "expiry_ticks":expiry_ticks if unit=="t" else None,
+      "expiry_value":expiry_ticks,"expiry_unit":unit,"expiry_unit_label":unit_label,
+      "barrier_offset":float(offset),
+      "method":"70% chronological training / 30% unseen holdout; non-overlapping "+unit_label+" expiry windows",
       "training_ticks":split,"holdout_ticks":len(ticks)-split,"training_windows":tw+tl,
       "holdout_windows":n,"wins":hw,"losses":hl,
       "historical_win_rate_percent":hr if n>=100 else None,
@@ -129,6 +174,8 @@ def backtest_bot_directional_baseline(symbol, raw_ticks, contract_type, expiry_t
       "status":"HISTORICAL HOLDOUT BASELINE ONLY" if n>=100 else "INSUFFICIENT HOLDOUT SAMPLE — RATE HIDDEN",
       "signal":"NO TRADE","strategy_edge_validated":False,"mode":"research_only",
       "limitations":["This is an unconditional CALL/PUT outcome baseline, not a predictive entry signal.",
+       "Time expiry is resolved to the first available market tick at or after the target epoch; sparse feeds can extend observed expiry.",
+       "A current proposal must validate the exact expiry unit and barrier offset before strategy save or paper use.",
        "No entry-rule notes are interpreted or tested.",
        "No proposal payout, stake, fees, slippage or expected value is included.",
        "One holdout period does not establish a durable edge; repeated walk-forward validation is required."]}
