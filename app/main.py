@@ -1210,6 +1210,85 @@ def bot_archive_validation(bot_id: int, request: Request):
     return result
 
 
+
+@app.post("/api/bots/{bot_id}/digit-comparison")
+def bot_digit_contract_comparison(bot_id: int, request: Request):
+    """Compare all six digit contracts using the same chronological archive holdout."""
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("""SELECT market,expiry_ticks,digit FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+        if not bot:
+            raise HTTPException(404, "Saved strategy not found.")
+        metadata = c.execute(text("""SELECT id,symbol,pip_size,start_epoch,end_epoch
+          FROM market_tick_collections WHERE symbol=:s
+          ORDER BY start_epoch ASC,id ASC LIMIT 100"""), {"s":bot["market"]}).mappings().all()
+        pip_counts = {}
+        for row in metadata:
+            pip_counts[int(row["pip_size"])] = pip_counts.get(int(row["pip_size"]), 0) + 1
+        selected_pip = max(pip_counts, key=pip_counts.get) if pip_counts else 2
+        merged = {}
+        for row in metadata:
+            if int(row["pip_size"]) != selected_pip:
+                continue
+            rows = c.execute(text("""SELECT epoch,quote FROM market_archive_ticks
+              WHERE collection_id=:id ORDER BY tick_index ASC"""), {"id":row["id"]}).mappings().all()
+            for tick in rows:
+                merged[float(tick["epoch"])] = str(tick["quote"])
+    ticks = [{"epoch": epoch, "quote": quote}
+             for epoch, quote in sorted(merged.items())][-5000:]
+    contracts = ("DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "DIGITODD", "DIGITEVEN")
+    results = {}
+    for contract in contracts:
+        target = int(bot["digit"]) if contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"} else None
+        try:
+            holdout = backtest_digit_strategy(bot["market"], ticks, contract,
+                                               int(bot["expiry_ticks"]), target, selected_pip)
+            walk = backtest_digit_walk_forward(bot["market"], ticks, contract,
+                                               int(bot["expiry_ticks"]), target, selected_pip)
+            calibration = backtest_digit_probability_validation(
+                bot["market"], ticks, contract, int(bot["expiry_ticks"]), target, selected_pip
+            )
+            results[contract] = {
+                "status": holdout["status"],
+                "qualified_signals": holdout["qualified_signals"],
+                "holdout_windows": holdout["holdout_windows"],
+                "wins": holdout["wins"], "losses": holdout["losses"],
+                "historical_win_rate_percent": holdout["historical_win_rate_percent"],
+                "baseline_win_rate_percent": holdout["baseline_win_rate_percent"],
+                "walk_forward_status": walk["status"],
+                "walk_forward_qualified_signals": walk["qualified_signals"],
+                "walk_forward_folds": walk["folds"],
+                "probability_validation_status": calibration.get("status"),
+                "brier_score": calibration.get("model_brier_score"),
+                "baseline_brier_score": calibration.get("baseline_brier_score"),
+                "log_loss": calibration.get("model_log_loss"),
+                "baseline_log_loss": calibration.get("baseline_log_loss"),
+                "validated_edge": False,
+                "signal": "NO TRADE",
+            }
+        except (ValueError, TypeError) as exc:
+            results[contract] = {"status": "INSUFFICIENT DATA", "reason": str(exc),
+                                 "signal": "NO TRADE", "validated_edge": False}
+    return {
+        "strategy_id": bot_id, "symbol": bot["market"],
+        "expiry_ticks": int(bot["expiry_ticks"]), "digit_target": int(bot["digit"]),
+        "source": "saved public tick archives; overlapping epochs deduplicated",
+        "archive_captures_used": len(metadata), "unique_ticks_used": len(ticks),
+        "pip_size": selected_pip, "method": "same chronological 70/30 holdout and expanding walk-forward folds for each contract",
+        "contracts_tested": list(contracts), "results": results,
+        "signal": "NO TRADE", "estimated_win_probability": None,
+        "execution_enabled": False, "live_trading_enabled": False,
+        "limitations": [
+            "The six contracts are evaluated separately, but all use the same archived market sample.",
+            "A 70/30 holdout and walk-forward folds on one sample are not independent market sessions.",
+            "Historical rates are descriptive and may be hidden when the qualified sample is below the minimum.",
+            "Proposal prices, payouts, slippage, and execution are not included; no profitability claim is made.",
+            "No result from this report unlocks paper entries or live trading."
+        ],
+    }
+
+
 @app.post("/api/bots/{bot_id}/digit-scan")
 def bot_digit_contract_scan(bot_id: int, request: Request):
     """Run separate read-only diagnostics for all six digit contracts on saved public tick archives."""
