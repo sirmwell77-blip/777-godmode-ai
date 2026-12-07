@@ -1159,8 +1159,8 @@ def backtest_digit_probability_validation(symbol: str, raw_ticks: Any, contract_
         if not isinstance(digit, int) or isinstance(digit, bool) or not 0 <= digit <= 9:
             raise ValueError("Select a digit or digit barrier from 0 to 9.")
     ticks = _validated_digit_ticks(raw_ticks, pip_size)
-    if len(ticks) < max(600, expiry_ticks * 10 + 200):
-        raise ValueError("At least 600 timestamped ticks are required for probability validation.")
+    if len(ticks) < max(500, expiry_ticks * 10 + 100):
+        raise ValueError("At least 500 timestamped ticks are required for probability validation.")
     digits = [row["digit"] for row in ticks]
     n = len(digits)
     boundaries = [int(n * .50), int(n * .65), int(n * .80), n]
