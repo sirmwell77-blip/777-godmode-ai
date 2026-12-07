@@ -1360,6 +1360,90 @@ async def bot_digit_payout_evaluation(bot_id: int, request: Request):
     }
 
 
+@app.post("/api/bots/{bot_id}/archive-payout-evaluation")
+async def bot_archive_payout_evaluation(bot_id: int, request: Request):
+    """Evaluate six digit contracts against expanding non-overlapping archive tests and current quotes."""
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("""SELECT market,expiry_ticks,digit,stake,currency FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+        if not bot:
+            raise HTTPException(404, "Saved strategy not found.")
+        metadata = c.execute(text("""SELECT id,symbol,pip_size,start_epoch,end_epoch,tick_count
+          FROM market_tick_collections WHERE symbol=:s ORDER BY start_epoch ASC,id ASC LIMIT 100"""),
+          {"s":bot["market"]}).mappings().all()
+        precision_counts = {}
+        for row in metadata:
+            precision_counts[int(row["pip_size"])] = precision_counts.get(int(row["pip_size"]), 0) + 1
+        selected_pip = max(precision_counts, key=precision_counts.get) if precision_counts else None
+        collections = []
+        for row in metadata:
+            if selected_pip is None or int(row["pip_size"]) != selected_pip:
+                continue
+            rows = c.execute(text("""SELECT epoch,quote FROM market_archive_ticks
+              WHERE collection_id=:id ORDER BY tick_index ASC"""), {"id":row["id"]}).mappings().all()
+            if len(rows) != int(row["tick_count"] or len(rows)):
+                continue
+            collections.append({"id":int(row["id"]),"symbol":row["symbol"],"pip_size":int(row["pip_size"]),
+                "start_epoch":row["start_epoch"],"end_epoch":row["end_epoch"],
+                "ticks":[{"epoch":float(tick["epoch"]),"quote":str(tick["quote"])} for tick in rows]})
+    if not collections:
+        raise HTTPException(422, "No intact archive captures are available for this market and quote precision.")
+    contracts = ("DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF","DIGITODD","DIGITEVEN")
+    results = {}
+    for contract in contracts:
+        target = int(bot["digit"]) if contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"} else None
+        try:
+            archive = backtest_digit_archive_sessions(bot["market"], collections, contract,
+                int(bot["expiry_ticks"]), target, int(selected_pip))
+            proposal = await fetch_paper_proposal(bot["market"], contract, int(bot["expiry_ticks"]),
+                float(bot["stake"]), bot["currency"], target)
+            session_results = []
+            positive_sessions = 0
+            for session in archive["sessions"]:
+                interval = wilson_confidence_interval_percent(int(session["wins"]), int(session["losses"]))
+                evaluation = payout_aware_holdout_evaluation({
+                    "wins":int(session["wins"]), "losses":int(session["losses"]),
+                    "confidence_interval_95_percent":interval},
+                    proposal["ask_price"], proposal["payout"], float(bot["stake"]))
+                if (session["qualified_signals"] >= 100 and
+                        evaluation["ev_confidence_interval_per_contract"] and
+                        evaluation["ev_confidence_interval_per_contract"][0] > 0):
+                    positive_sessions += 1
+                session_results.append({
+                    "capture_id":session["collection_id"], "training_capture_count":session["training_capture_count"],
+                    "qualified_signals":session["qualified_signals"], "wins":session["wins"],
+                    "losses":session["losses"], "holdout_rate_percent":session["historical_rate_percent"],
+                    "payout_evaluation":evaluation, "status":session["status"]})
+            repeated_positive = positive_sessions >= 2 and archive["scored_session_count"] >= 2
+            results[contract] = {
+                "archive_status":archive["status"], "accepted_capture_count":archive["accepted_capture_count"],
+                "excluded_capture_count":archive["excluded_capture_count"],
+                "qualified_signals":archive["qualified_signals"], "wins":archive["wins"],
+                "losses":archive["losses"], "historical_win_rate_percent":archive["historical_win_rate_percent"],
+                "proposal_snapshot":proposal, "positive_payout_sessions":positive_sessions,
+                "scored_sessions":archive["scored_session_count"], "sessions":session_results,
+                "status":"REPEATED POSITIVE PAYOUT-ADJUSTED CAPTURE EVIDENCE — RESEARCH CANDIDATE ONLY"
+                    if repeated_positive else "NO REPEATED PAYOUT-ADJUSTED EDGE",
+                "signal":"NO TRADE", "forward_expected_value":None}
+        except Exception as exc:
+            logger.info("Archive payout evaluation unavailable for %s: %s", contract, type(exc).__name__)
+            results[contract] = {"status":"UNAVAILABLE", "reason":str(exc)[:180],
+                "signal":"NO TRADE", "forward_expected_value":None}
+    return {"strategy_id":bot_id,"symbol":bot["market"],"expiry_ticks":int(bot["expiry_ticks"]),
+        "digit_target":int(bot["digit"]),"currency":bot["currency"],"stake":float(bot["stake"]),
+        "pip_size":selected_pip,"capture_count_loaded":len(collections),"contracts_tested":list(contracts),
+        "results":results,"signal":"NO TRADE","execution_enabled":False,"live_trading_enabled":False,
+        "forward_expected_value":None,"method":"expanding chronological archive tests; each capture is scored only against earlier non-overlapping captures; each capture is priced with one fresh proposal snapshot",
+        "limitations":[
+            "Archived windows are not verified independent market sessions; overlap and precision mismatches are excluded.",
+            "A current proposal snapshot is applied hypothetically to each historical capture; historical payouts are unavailable.",
+            "Per-capture Wilson intervals assume independent outcomes and do not account for serial dependence or capture clustering.",
+            "A repeated positive result is a research candidate only, not a forecast or profitability guarantee.",
+            "No result unlocks paper entries or live trading; NO TRADE remains mandatory."
+        ]}
+
+
 @app.post("/api/bots/{bot_id}/digit-scan")
 def bot_digit_contract_scan(bot_id: int, request: Request):
     """Run separate read-only diagnostics for all six digit contracts on saved public tick archives."""
