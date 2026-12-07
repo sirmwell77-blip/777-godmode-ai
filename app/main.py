@@ -903,23 +903,62 @@ def me(request: Request):
             "deriv_connected":bool(u["deriv_token_enc"]),"deriv_loginid":u["deriv_loginid"],
             "is_admin":bool(u["is_admin"])}
 
+_DERIV_MARKET_CACHE = {"fetched_at": 0.0, "markets": []}
+
 @app.get("/api/markets")
-def markets():
-    # Deriv publishes active-symbol discovery and live ticks over its public
-    # WebSocket API. This endpoint describes the feed; the browser opens the
-    # socket so quotes stream directly without a server-side polling proxy.
-    return {
-        "provider": "Deriv",
-        "mode": "public_market_data",
-        "websocket_url": "wss://api.derivws.com/trading/v1/options/ws/public",
-        "authentication_required": False,
-        "requests": {
-            "discover_markets": {"active_symbols": "brief"},
-            "subscribe_ticks": {"ticks": "<symbol_from_active_symbols>", "subscribe": 1}
-        },
-        "live_trading_enabled": False,
-        "note": "Open /dashboard and use the Live Market Scanner for current quotes."
-    }
+async def markets(request: Request):
+    """Return the current Deriv active-symbol catalogue using public data only."""
+    require_user(request)
+    now_ts = time.time()
+    if _DERIV_MARKET_CACHE["markets"] and now_ts - _DERIV_MARKET_CACHE["fetched_at"] < 60:
+        return {"provider":"Deriv","mode":"public_market_data",
+                "markets":_DERIV_MARKET_CACHE["markets"],"cached":True,
+                "fetched_at":_DERIV_MARKET_CACHE["fetched_at"],
+                "authentication_required":False,"live_trading_enabled":False}
+    uri = "wss://api.derivws.com/trading/v1/options/ws/public"
+    try:
+        async with websockets.connect(uri,open_timeout=12,close_timeout=3,
+                                      ping_interval=20,max_size=2**20) as ws:
+            await ws.send(json.dumps({"active_symbols":"brief","req_id":77701}))
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                raw = await asyncio.wait_for(ws.recv(),timeout=max(0.1,deadline-time.monotonic()))
+                message = json.loads(raw)
+                if message.get("error"):
+                    raise RuntimeError(str(message["error"].get("message","Deriv market catalogue unavailable"))[:180])
+                if message.get("msg_type") != "active_symbols":
+                    continue
+                rows = message.get("active_symbols") or []
+                markets = []
+                for row in rows:
+                    symbol = row.get("underlying_symbol") or row.get("symbol")
+                    if not symbol:
+                        continue
+                    markets.append({
+                        "symbol":str(symbol),
+                        "name":str(row.get("underlying_symbol_name") or row.get("display_name") or symbol),
+                        "market":str(row.get("market") or ""),
+                        "submarket":str(row.get("submarket") or ""),
+                        "pip_size":row.get("pip_size",row.get("pip")),
+                        "exchange_is_open":row.get("exchange_is_open"),
+                        "is_trading_suspended":row.get("is_trading_suspended")
+                    })
+                markets.sort(key=lambda item:(item["market"],item["submarket"],item["name"].casefold(),item["symbol"]))
+                if not markets:
+                    raise RuntimeError("Deriv returned an empty active-symbol catalogue.")
+                _DERIV_MARKET_CACHE.update({"fetched_at":time.time(),"markets":markets})
+                return {"provider":"Deriv","mode":"public_market_data","markets":markets,
+                        "cached":False,"fetched_at":_DERIV_MARKET_CACHE["fetched_at"],
+                        "authentication_required":False,"live_trading_enabled":False}
+        raise RuntimeError("Timed out waiting for Deriv active symbols.")
+    except Exception as exc:
+        if _DERIV_MARKET_CACHE["markets"]:
+            return {"provider":"Deriv","mode":"public_market_data",
+                    "markets":_DERIV_MARKET_CACHE["markets"],"cached":True,
+                    "stale":True,"warning":"Live catalogue refresh failed; showing last successful catalogue.",
+                    "authentication_required":False,"live_trading_enabled":False}
+        logger.warning("Deriv active-symbol discovery failed: %s",type(exc).__name__)
+        raise HTTPException(502,"Could not retrieve Deriv's live market catalogue. Please retry.")
 
 
 @app.websocket("/api/deriv/public-feed")
