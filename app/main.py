@@ -143,24 +143,26 @@ def save_bot(request: Request, payload: dict):
         loss_limit = int(payload.get("max_session_loss_stakes"))
         rounds = int(payload.get("max_consecutive_rounds"))
         digit = int(payload.get("digit"))
+        take_profit = float(payload.get("take_profit_stakes", 3))
     except (TypeError, ValueError):
         raise HTTPException(400, "Expiry, stake, risk limits and digit must be valid numbers.")
     if expiry not in {1, 2, 3, 5, 10, 15, 20, 30}:
         raise HTTPException(400, "Expiry must be one of the supported tick intervals.")
     if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
         raise HTTPException(400, "Paper stake is outside the configured limit.")
-    if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9):
-        raise HTTPException(400, "Risk limits or digit are outside allowed ranges.")
+    if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9
+            and 0.5 <= take_profit <= 100):
+        raise HTTPException(400, "Risk limits, take-profit or digit are outside allowed ranges.")
     if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and digit != 5:
         # Digit field is stored for a consistent schema; it has no meaning for non-digit contracts.
         digit = 5
     params = {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
-              "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"d":digit,
+              "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,
               "rule":rule.strip(),"t":now()}
     insert_sql = """INSERT INTO strategy_bots
       (user_id,name,market,contract,expiry_ticks,stake,max_session_loss_stakes,
-       max_consecutive_rounds,digit,entry_rule,mode,created_at)
-      VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:d,:rule,'paper_research',:t)"""
+       max_consecutive_rounds,take_profit_stakes,digit,entry_rule,mode,created_at)
+      VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:tp,:d,:rule,'paper_research',:t)"""
     if engine.dialect.name == "postgresql":
         insert_sql += " RETURNING id"
     with engine.begin() as c:
