@@ -35,7 +35,7 @@ function payload(){return {name:$("bot-name").value.trim(),market:$("bot-market"
 function status(id,msg){$(id).textContent=msg}
 document.querySelectorAll("[data-template]").forEach(b=>b.addEventListener("click",()=>{const t=templates[b.dataset.template];$("bot-contract").value=t.contract;$("bot-rule").value=t.rule;status("form-status","Template loaded. Review all settings before saving.")}));
 $("reset").addEventListener("click",()=>{$("bot-form").reset();status("form-status","Form reset.")});
-function xmlEscape(value){return String(value).replace(/[<>&"']/g,c=>({"<":"&lt;",">":"&gt;","&":"&amp;","\\"":"&quot;","'":"&apos;"}[c]))}
+function xmlEscape(value){return String(value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/\x27/g,"&apos;")}
 function blockId(){return "g"+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("")}
 function derivXml(data){
  if(data.contract!=="DIGITDIFF")throw Error("XML export is currently enabled only for Digit Differs (the block structure has been checked against a Deriv Bot XML example). Other contract templates are not yet verified.");
