@@ -332,7 +332,7 @@ def recover_previous_bot(request: Request):
 
 
 @app.post("/api/bots")
-def save_bot(request: Request, payload: dict):
+async def save_bot(request: Request, payload: dict):
     user = require_user(request)
     name = payload.get("name")
     market = payload.get("market")
@@ -346,6 +346,7 @@ def save_bot(request: Request, payload: dict):
     allowed = {"UPORDOWN", "DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "CALL", "PUT"}
     if contract not in allowed:
         raise HTTPException(400, "Unsupported contract type for this builder release.")
+    await require_market_contract(market, contract)
     if currency not in {"USD","EUR","GBP","AUD"}:
         raise HTTPException(400, "Choose USD, EUR, GBP or AUD account currency.")
     if not isinstance(rule, str) or len(rule) > 500:
@@ -385,7 +386,7 @@ def save_bot(request: Request, payload: dict):
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
 @app.put("/api/bots/{bot_id}")
-def update_bot(request: Request, bot_id: int, payload: dict):
+async def update_bot(request: Request, bot_id: int, payload: dict):
     user = require_user(request)
     name = payload.get("name")
     market = payload.get("market")
@@ -399,6 +400,7 @@ def update_bot(request: Request, bot_id: int, payload: dict):
         raise HTTPException(400, "Enter a valid Deriv market symbol.")
     if contract not in allowed:
         raise HTTPException(400, "Unsupported contract type for this builder release.")
+    await require_market_contract(market, contract)
     if currency not in {"USD","EUR","GBP","AUD"}:
         raise HTTPException(400, "Choose USD, EUR, GBP or AUD account currency.")
     if not isinstance(rule, str) or len(rule) > 500:
@@ -959,6 +961,77 @@ async def markets(request: Request):
                     "authentication_required":False,"live_trading_enabled":False}
         logger.warning("Deriv active-symbol discovery failed: %s",type(exc).__name__)
         raise HTTPException(502,"Could not retrieve Deriv's live market catalogue. Please retry.")
+
+
+_DERIV_CONTRACT_CACHE = {}
+
+def _contract_label(contract_type, category=None):
+    labels = {"CALL":"Rise","PUT":"Fall","UPORDOWN":"Higher/Lower","DIGITOVER":"Digit Over",
+      "DIGITUNDER":"Digit Under","DIGITMATCH":"Digit Matches","DIGITDIFF":"Digit Differs",
+      "DIGITODD":"Digit Odd","DIGITEVEN":"Digit Even","ONETOUCH":"Touch","NOTOUCH":"No Touch",
+      "EXPIRYRANGE":"Ends Between","EXPIRYMISS":"Ends Outside","RANGE":"Stays Between"}
+    label=labels.get(contract_type,contract_type.replace("_"," ").title())
+    return label+(f" · {category}" if category else "")
+
+async def fetch_deriv_contracts(symbol, allow_stale=False):
+    symbol=str(symbol or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9_]{2,24}",symbol):
+        raise HTTPException(400,"Choose a valid Deriv market symbol.")
+    now_ts=time.time()
+    cached=_DERIV_CONTRACT_CACHE.get(symbol)
+    if cached and now_ts-cached["fetched_at"]<60:
+        return {**cached,"cached":True,"stale":False}
+    req_id=int(now_ts*1000)%2147483000
+    try:
+        async with websockets.connect("wss://api.derivws.com/trading/v1/options/ws/public",
+                open_timeout=12,close_timeout=3,ping_interval=20,max_size=2**20) as ws:
+            await ws.send(json.dumps({"contracts_for":symbol,"req_id":req_id}))
+            deadline=time.monotonic()+12
+            while time.monotonic()<deadline:
+                raw=await asyncio.wait_for(ws.recv(),timeout=max(0.1,deadline-time.monotonic()))
+                message=json.loads(raw)
+                if message.get("req_id") not in (None,req_id): continue
+                if message.get("error"):
+                    raise RuntimeError(str(message["error"].get("message","Deriv contract discovery unavailable"))[:180])
+                if message.get("msg_type")!="contracts_for": continue
+                body=message.get("contracts_for") or {}
+                available=body.get("available")
+                if not isinstance(available,list): raise RuntimeError("Invalid contracts_for response.")
+                contracts=[];seen=set()
+                for row in available:
+                    if not isinstance(row,dict): continue
+                    kind=str(row.get("contract_type") or "").upper()
+                    if not re.fullmatch(r"[A-Z0-9_]{2,32}",kind) or kind in seen: continue
+                    seen.add(kind);category=str(row.get("contract_category") or "")
+                    contracts.append({"contract_type":kind,"label":_contract_label(kind,category),
+                      "contract_category":category or None,"expiry_type":row.get("expiry_type"),
+                      "min_contract_duration":row.get("min_contract_duration"),
+                      "max_contract_duration":row.get("max_contract_duration"),
+                      "barriers":row.get("barriers"),"sentiment":row.get("sentiment"),
+                      "underlying_symbol":row.get("underlying_symbol") or symbol})
+                contracts.sort(key=lambda x:(x["contract_category"] or "",x["label"],x["contract_type"]))
+                result={"provider":"Deriv","symbol":symbol,"contracts":contracts,
+                  "contract_types":[x["contract_type"] for x in contracts],"hit_count":body.get("hit_count",len(contracts)),
+                  "fetched_at":time.time(),"cached":False,"stale":False,
+                  "authentication_required":False,"live_trading_enabled":False}
+                _DERIV_CONTRACT_CACHE[symbol]=result
+                return result
+        raise RuntimeError("Timed out waiting for Deriv contracts_for response.")
+    except Exception as exc:
+        if allow_stale and cached:
+            return {**cached,"cached":True,"stale":True,"warning":"Live contract refresh failed; showing the last successful list."}
+        logger.warning("Deriv contract discovery failed for %s: %s",symbol,type(exc).__name__)
+        raise HTTPException(502,"Could not retrieve this market's live Deriv contract list. Retry before saving.")
+
+async def require_market_contract(symbol,contract):
+    result=await fetch_deriv_contracts(symbol,allow_stale=False)
+    if str(contract or "").upper() not in set(result["contract_types"]):
+        raise HTTPException(400,f"{contract} is not currently available for {symbol} according to Deriv contracts_for.")
+
+@app.get("/api/markets/{symbol}/contracts")
+async def market_contracts(symbol: str,request: Request):
+    require_user(request)
+    return await fetch_deriv_contracts(symbol,allow_stale=True)
 
 
 @app.websocket("/api/deriv/public-feed")
