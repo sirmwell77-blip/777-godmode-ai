@@ -270,3 +270,19 @@ class ConfiguredExpiryAndBarrierTests(unittest.TestCase):
             backtest_bot_directional_baseline("R_100",ticks,"CALL",1,2,"w",0)
         with self.assertRaisesRegex(ValueError,"Expiry"):
             backtest_bot_directional_baseline("R_100",ticks,"CALL",86401,2,"s",0)
+
+
+class ExpiryCohortComparisonTests(unittest.TestCase):
+    def test_tick_and_seconds_expiries_are_never_compared_together(self):
+        from app.paper_engine import compare_strategy_histories
+        base={"market":"R_100","contract":"CALL","currency":"USD","stake":1,
+              "ask_price":1,"payout":2,"net_profit":1,"outcome":"WIN"}
+        rows=[
+            {**base,"bot_id":1,"name":"Five ticks","expiry_ticks":5,"expiry_unit":"t"},
+            {**base,"bot_id":2,"name":"Five seconds","expiry_ticks":5,"expiry_unit":"s"},
+            {**base,"bot_id":3,"name":"Five seconds with barrier","expiry_ticks":5,"expiry_unit":"s","barrier_offset":0.1},
+        ]
+        result=compare_strategy_histories(rows)
+        self.assertEqual(len(result["cohorts"]),3)
+        self.assertEqual({x["expiry_unit"] for x in result["cohorts"]},{"t","s"})
+        self.assertEqual(len({(x["expiry_unit"],x["barrier_offset"]) for x in result["cohorts"]}),3)
