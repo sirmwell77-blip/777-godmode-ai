@@ -167,6 +167,24 @@ def payout_economics(ask_price, payout, stake):
         ],
     }
 
+
+def wilson_confidence_interval_percent(wins, losses, z=1.959963984540054):
+    """Return a two-sided Wilson interval in percent for a binomial sample."""
+    if (not isinstance(wins, int) or isinstance(wins, bool) or wins < 0 or
+            not isinstance(losses, int) or isinstance(losses, bool) or losses < 0):
+        raise ValueError("Wins and losses must be non-negative integers.")
+    n = wins + losses
+    if n == 0:
+        return None
+    p = wins / n
+    z2 = z * z
+    denominator = 1 + z2 / n
+    center = (p + z2 / (2*n)) / denominator
+    margin = z * ((p*(1-p)/n + z2/(4*n*n)) ** 0.5) / denominator
+    return [round(100 * max(0.0, center-margin), 4),
+            round(100 * min(1.0, center+margin), 4)]
+
+
 def payout_aware_holdout_evaluation(holdout, ask_price, payout, stake, minimum_sample=100):
     """Apply one current proposal snapshot to a contract-specific holdout outcome sample.
 
