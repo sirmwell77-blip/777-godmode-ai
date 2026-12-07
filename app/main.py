@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import run_public_tick_collector
@@ -1125,6 +1125,7 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
         if bot["contract"] in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             result=backtest_digit_strategy(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
             result["walk_forward"]=backtest_digit_walk_forward(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
+            result["probability_validation"]=backtest_digit_probability_validation(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
         else:
             result=backtest_bot_directional_baseline(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),pip_size)
     except (ValueError,TypeError) as exc:
