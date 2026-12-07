@@ -1242,3 +1242,33 @@ def backtest_digit_probability_validation(symbol: str, raw_ticks: Any, contract_
             "A better score in this sample does not establish a future edge; NO TRADE remains mandatory.",
         ],
     }
+
+
+def scan_digit_contracts(symbol: str, raw_ticks: Any, expiry_ticks: int,
+                         digit: int | None = None, pip_size: int = 2) -> dict[str, Any]:
+    """Run six separate digit-contract diagnostics on the same timestamped tick sample.
+
+    Candidate frequencies are descriptive only. Every contract remains NO TRADE
+    until its own unseen holdout and non-overlapping archive validation pass.
+    """
+    contracts = ("DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF",
+                 "DIGITODD", "DIGITEVEN")
+    results = {}
+    for contract in contracts:
+        target = digit if contract in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} else None
+        results[contract] = analyze_digit_contract(
+            symbol, raw_ticks, contract, expiry_ticks, target, pip_size
+        )
+    return {
+        "symbol": symbol,
+        "expiry_ticks": expiry_ticks,
+        "digit_target": digit,
+        "contracts_tested": list(contracts),
+        "results": results,
+        "signal": "NO TRADE",
+        "mode": "research_only",
+        "estimated_win_probability": None,
+        "execution_enabled": False,
+        "live_trading_enabled": False,
+        "note": "Each contract is evaluated separately against its own event definition. Conditional frequencies are candidate diagnostics, not validated forecasts or contract win probabilities.",
+    }
