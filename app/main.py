@@ -146,17 +146,18 @@ def save_bot(request: Request, payload: dict):
     if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and digit != 5:
         # Digit field is stored for a consistent schema; it has no meaning for non-digit contracts.
         digit = 5
+    params = {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
+              "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"d":digit,
+              "rule":rule.strip(),"t":now()}
+    insert_sql = """INSERT INTO strategy_bots
+      (user_id,name,market,contract,expiry_ticks,stake,max_session_loss_stakes,
+       max_consecutive_rounds,digit,entry_rule,mode,created_at)
+      VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:d,:rule,'paper_research',:t)"""
+    if engine.dialect.name == "postgresql":
+        insert_sql += " RETURNING id"
     with engine.begin() as c:
-        result = c.execute(text("""INSERT INTO strategy_bots
-          (user_id,name,market,contract,expiry_ticks,stake,max_session_loss_stakes,
-           max_consecutive_rounds,digit,entry_rule,mode,created_at)
-          VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:d,:rule,'paper_research',:t)"""),
-          {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
-           "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"d":digit,
-           "rule":rule.strip(),"t":now()})
-        bot_id = result.lastrowid
-        if bot_id is None and engine.dialect.name == "postgresql":
-            bot_id = c.execute(text("SELECT MAX(id) FROM strategy_bots WHERE user_id=:u"), {"u":user["id"]}).scalar()
+        result = c.execute(text(insert_sql), params)
+        bot_id = result.scalar_one() if engine.dialect.name == "postgresql" else result.lastrowid
     return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
