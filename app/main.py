@@ -1,9 +1,10 @@
-import os, secrets, hashlib, base64, urllib.parse, time, logging, re
+import os, secrets, hashlib, base64, urllib.parse, time, logging, re, asyncio
 from datetime import datetime, timezone
 from typing import Optional
 import httpx
+import websockets
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import FastAPI, Request, HTTPException, Form
+from fastapi import FastAPI, Request, HTTPException, Form, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
@@ -257,6 +258,67 @@ def markets():
         "live_trading_enabled": False,
         "note": "Open /dashboard and use the Live Market Scanner for current quotes."
     }
+
+
+@app.websocket("/api/deriv/public-feed")
+async def deriv_public_feed(websocket: WebSocket):
+    """Authenticated same-origin relay for Deriv public market data only."""
+    user = current_user(websocket)
+    if not user:
+        await websocket.close(code=4401, reason="Sign in required")
+        return
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host", "")
+    if origin:
+        origin_host = urllib.parse.urlsplit(origin).hostname
+        request_host = urllib.parse.urlsplit("//" + host).hostname
+        if not origin_host or origin_host != request_host:
+            await websocket.close(code=4403, reason="Origin not allowed")
+            return
+    upstream = None
+    try:
+        upstream = await websockets.connect(
+            "wss://api.derivws.com/trading/v1/options/ws/public",
+            open_timeout=12, close_timeout=3, ping_interval=20, max_size=2**20
+        )
+        await websocket.accept()
+
+        async def browser_to_deriv():
+            while True:
+                message = await websocket.receive_text()
+                await upstream.send(message)
+
+        async def deriv_to_browser():
+            async for message in upstream:
+                if isinstance(message, bytes):
+                    await websocket.send_bytes(message)
+                else:
+                    await websocket.send_text(message)
+
+        tasks = [asyncio.create_task(browser_to_deriv()),
+                 asyncio.create_task(deriv_to_browser())]
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in done:
+            error = task.exception()
+            if error and not isinstance(error, (WebSocketDisconnect, websockets.exceptions.ConnectionClosed)):
+                logger.info("Deriv public relay ended: %s", type(error).__name__)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.warning("Deriv public relay unavailable: %s", type(exc).__name__)
+        try:
+            if websocket.client_state.name == "CONNECTED":
+                await websocket.close(code=1013, reason="Deriv public feed unavailable")
+        except Exception:
+            pass
+    finally:
+        if upstream is not None:
+            try:
+                await upstream.close()
+            except Exception:
+                pass
 
 @app.post("/api/trades")
 def record_trade(request: Request, payload: dict):
