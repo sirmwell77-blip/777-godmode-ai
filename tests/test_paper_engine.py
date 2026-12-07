@@ -178,3 +178,36 @@ class PaperEntryGateTests(unittest.TestCase):
         self.assertFalse(result["execution_enabled"])
         self.assertFalse(result["live_trading_enabled"])
         self.assertIn("entry-rule notes are descriptive only", result["reason"])
+
+
+class PayoutAwareHoldoutEvaluationTests(unittest.TestCase):
+    def test_calculates_break_even_and_holdout_ev_interval(self):
+        from app.paper_engine import payout_aware_holdout_evaluation
+        holdout = {"wins":90,"losses":10,"confidence_interval_95_percent":[82.0,95.0]}
+        result = payout_aware_holdout_evaluation(holdout,1.0,1.39,1.0)
+        self.assertEqual(result["break_even_win_rate_percent"],71.9424)
+        self.assertEqual(result["observed_holdout_win_rate_percent"],90.0)
+        self.assertGreater(result["holdout_ev_per_contract_at_current_quote"],0)
+        self.assertGreater(result["ev_confidence_interval_per_contract"][0],0)
+        self.assertIn("POSITIVE HOLDOUT EV",result["status"])
+        self.assertIsNone(result["forward_expected_value"])
+        self.assertEqual(result["signal"],"NO TRADE")
+
+    def test_uncertainty_interval_crossing_zero_does_not_claim_positive_edge(self):
+        from app.paper_engine import payout_aware_holdout_evaluation
+        holdout = {"wins":75,"losses":25,"confidence_interval_95_percent":[66.0,82.0]}
+        result = payout_aware_holdout_evaluation(holdout,1.0,1.39,1.0)
+        self.assertEqual(result["status"],"NO CLEAR PAYOUT-ADJUSTED EDGE")
+
+    def test_hides_holdout_ev_below_minimum_sample(self):
+        from app.paper_engine import payout_aware_holdout_evaluation
+        result = payout_aware_holdout_evaluation(
+            {"wins":90,"losses":9,"confidence_interval_95_percent":[80,96]},1,1.39,1)
+        self.assertIsNone(result["observed_holdout_win_rate_percent"])
+        self.assertIsNone(result["holdout_ev_per_contract_at_current_quote"])
+        self.assertEqual(result["status"],"INSUFFICIENT HOLDOUT SAMPLE")
+
+    def test_rejects_invalid_proposal_values(self):
+        from app.paper_engine import payout_aware_holdout_evaluation
+        with self.assertRaisesRegex(ValueError,"valid proposal"):
+            payout_aware_holdout_evaluation({"wins":50,"losses":50},1,1,1)
