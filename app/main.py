@@ -996,6 +996,8 @@ def research_readiness_dashboard(request: Request):
             grouped.setdefault(item["symbol"], []).append(item)
         markets = []
         for symbol, captures in grouped.items():
+            # Bound per-request tick reads while retaining the newest chronological archive window.
+            captures = captures[-100:]
             ticks_by_collection = {}
             for capture in captures:
                 rows = connection.execute(text("""SELECT epoch,quote FROM market_archive_ticks
