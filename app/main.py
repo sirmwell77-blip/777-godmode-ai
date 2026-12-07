@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy
+from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 
@@ -813,6 +813,41 @@ def research_archive_collections(request: Request, symbol: Optional[str] = None)
             "note":"Each row is a capture, not proof of an independent market session. Overlapping time ranges must be excluded before multi-session validation.",
             "live_trading_enabled":False}
 
+
+
+
+
+@app.post("/api/bots/{bot_id}/archive-validation")
+def bot_archive_validation(bot_id: int, request: Request):
+    """Validate a digit strategy against archived, non-overlapping capture windows."""
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("""SELECT market,contract,expiry_ticks,digit FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+        if not bot:
+            raise HTTPException(404, "Saved strategy not found.")
+        if bot["contract"] not in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+            raise HTTPException(422, "Archive validation currently supports Digit Over/Under/Matches/Differs only.")
+        metadata = c.execute(text("""SELECT id,symbol,pip_size,start_epoch,end_epoch,tick_count
+          FROM market_tick_collections WHERE symbol=:s
+          ORDER BY start_epoch ASC,id ASC LIMIT 100"""), {"s":bot["market"]}).mappings().all()
+        collections = []
+        for row in metadata:
+            ticks = c.execute(text("""SELECT epoch,quote FROM market_archive_ticks
+              WHERE collection_id=:id ORDER BY tick_index ASC"""), {"id":row["id"]}).mappings().all()
+            collections.append({"id":row["id"],"symbol":row["symbol"],"pip_size":row["pip_size"],
+                "start_epoch":row["start_epoch"],"end_epoch":row["end_epoch"],
+                "ticks":[{"epoch":tick["epoch"],"quote":tick["quote"]} for tick in ticks]})
+    try:
+        result = backtest_digit_archive_sessions(
+            bot["market"], collections, bot["contract"], int(bot["expiry_ticks"]),
+            int(bot["digit"]), int(metadata[0]["pip_size"]) if metadata else 2
+        )
+    except (ValueError,TypeError) as exc:
+        raise HTTPException(422,str(exc))
+    result["strategy_id"] = bot_id
+    result["execution_enabled"] = False
+    return result
 
 @app.post("/api/bots/{bot_id}/backtest")
 async def bot_strategy_backtest(bot_id: int, request: Request):
