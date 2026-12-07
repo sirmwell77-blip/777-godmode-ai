@@ -103,3 +103,28 @@ class PayoutEconomicsTests(unittest.TestCase):
         from app.paper_engine import payout_economics
         for args in [(0,1.5,1),(1,1,1),(1,0,1),(1,2,0),(float("nan"),2,1)]:
             with self.assertRaises(ValueError): payout_economics(*args)
+
+class PayoutHistorySummaryTests(unittest.TestCase):
+    def test_pairs_historical_proposal_prices_with_paper_outcomes(self):
+        from app.paper_engine import summarize_payout_history
+        rows=[{"ask_price":1,"payout":1.85,"net_profit":.85,"stake":1,"outcome":"WIN"},
+              {"ask_price":1,"payout":1.85,"net_profit":-1,"stake":1,"outcome":"LOSS"}]*50
+        result=summarize_payout_history(rows)
+        self.assertEqual(result["sample_count"],100)
+        self.assertAlmostEqual(result["observed_win_rate_percent"],50)
+        self.assertAlmostEqual(result["break_even_probability_percent"],100/1.85,places=3)
+        self.assertAlmostEqual(result["realized_net_profit"],-7.5)
+        self.assertIsNone(result["forward_expected_value"])
+
+    def test_hides_rate_and_roi_below_minimum_sample(self):
+        from app.paper_engine import summarize_payout_history
+        rows=[{"ask_price":1,"payout":2,"net_profit":1,"stake":1,"outcome":"WIN"}]*99
+        result=summarize_payout_history(rows)
+        self.assertIsNone(result["observed_win_rate_percent"])
+        self.assertIsNone(result["realized_roi_percent"])
+        self.assertEqual(result["historical_result"],"INSUFFICIENT SAMPLE — RESULT NOT QUALIFIED")
+
+    def test_ignores_invalid_unpaired_rows(self):
+        from app.paper_engine import summarize_payout_history
+        rows=[{"ask_price":1,"payout":1,"net_profit":0,"stake":1,"outcome":"WIN"}]
+        self.assertEqual(summarize_payout_history(rows)["sample_count"],0)
