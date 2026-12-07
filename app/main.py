@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation, scan_digit_contracts
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history, compare_strategy_histories, paper_entry_gate
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, payout_aware_holdout_evaluation, summarize_payout_history, compare_strategy_histories, paper_entry_gate
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import BATCH_SIZE, run_public_tick_collector
 from app.research_readiness import assess_market_readiness
@@ -1285,6 +1285,77 @@ def bot_digit_contract_comparison(bot_id: int, request: Request):
             "Historical rates are descriptive and may be hidden when the qualified sample is below the minimum.",
             "Proposal prices, payouts, slippage, and execution are not included; no profitability claim is made.",
             "No result from this report unlocks paper entries or live trading."
+        ],
+    }
+
+
+@app.post("/api/bots/{bot_id}/digit-payout-evaluation")
+async def bot_digit_payout_evaluation(bot_id: int, request: Request):
+    """Compare each digit contract's chronological holdout outcomes with a fresh proposal snapshot."""
+    user = require_user(request)
+    with engine.connect() as c:
+        bot = c.execute(text("""SELECT market,expiry_ticks,digit,stake,currency FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+        if not bot:
+            raise HTTPException(404, "Saved strategy not found.")
+        metadata = c.execute(text("""SELECT id,symbol,pip_size,tick_count FROM market_tick_collections
+          WHERE symbol=:s ORDER BY start_epoch DESC,id DESC LIMIT 100"""), {"s":bot["market"]}).mappings().all()
+        capture, ticks = None, []
+        for row in metadata:
+            rows = c.execute(text("""SELECT epoch,quote FROM market_archive_ticks
+              WHERE collection_id=:id ORDER BY tick_index ASC"""), {"id":row["id"]}).mappings().all()
+            if int(row["tick_count"] or len(rows)) != len(rows) or len(rows) < 500:
+                continue
+            capture = row
+            ticks = [{"epoch":float(x["epoch"]),"quote":str(x["quote"])} for x in rows][-5000:]
+            break
+    if capture is None:
+        raise HTTPException(422, "No single intact archive capture contains at least 500 ticks.")
+    contracts = ("DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF","DIGITODD","DIGITEVEN")
+    results = {}
+    for contract in contracts:
+        digit = int(bot["digit"]) if contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"} else None
+        try:
+            holdout = backtest_digit_strategy(bot["market"], ticks, contract,
+                int(bot["expiry_ticks"]), digit, int(capture["pip_size"]))
+            proposal = await fetch_paper_proposal(bot["market"], contract,
+                int(bot["expiry_ticks"]), float(bot["stake"]), bot["currency"], digit)
+            economics = payout_aware_holdout_evaluation(
+                holdout, proposal["ask_price"], proposal["payout"], float(bot["stake"]))
+            results[contract] = {
+                "holdout_status": holdout["status"],
+                "qualified_signals": holdout["qualified_signals"],
+                "wins": holdout["wins"], "losses": holdout["losses"],
+                "historical_win_rate_percent": holdout["historical_win_rate_percent"],
+                "baseline_win_rate_percent": holdout["baseline_win_rate_percent"],
+                "validated_edge": holdout["validated_edge"],
+                "proposal_snapshot": proposal,
+                "payout_evaluation": economics,
+                "signal": "NO TRADE",
+            }
+        except Exception as exc:
+            logger.info("Digit payout evaluation unavailable for %s: %s", contract, type(exc).__name__)
+            results[contract] = {
+                "status": "UNAVAILABLE",
+                "reason": str(exc)[:180],
+                "signal": "NO TRADE",
+                "forward_expected_value": None,
+            }
+    return {
+        "strategy_id": bot_id, "symbol": bot["market"],
+        "expiry_ticks": int(bot["expiry_ticks"]), "digit_target": int(bot["digit"]),
+        "currency": bot["currency"], "stake": float(bot["stake"]),
+        "capture_id": capture["id"], "unique_ticks_used": len(ticks),
+        "pip_size": int(capture["pip_size"]), "contracts_tested": list(contracts),
+        "results": results, "signal": "NO TRADE",
+        "forward_expected_value": None, "execution_enabled": False,
+        "live_trading_enabled": False,
+        "method": "one intact chronological 70/30 holdout per contract, priced using a fresh proposal snapshot",
+        "limitations": [
+            "Current proposal snapshots are applied hypothetically to historical holdout outcomes; archived historical payouts are not available.",
+            "A positive holdout EV interval is a research candidate only and requires independent non-overlapping capture replication.",
+            "No forward expected value or future win probability is inferred.",
+            "No result unlocks paper entries or live trading.",
         ],
     }
 
