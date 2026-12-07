@@ -761,3 +761,120 @@ def analyze_digital_contract(symbol: str, raw_candles: Any, raw_ticks: Any,
         "No live order is placed by this research endpoint.",
     ]
     return result
+
+def backtest_higher_lower_strategy(symbol: str, raw_ticks: Any, contract_type: str,
+                                   expiry_ticks: int = 5, barrier_offset: float = 0.0,
+                                   pip_size: int = 2) -> dict[str, Any]:
+    """Chronological holdout test for a simple tick-momentum Higher/Lower strategy.
+
+    The supplied barrier_offset is relative to each historical entry quote, matching
+    a fixed relative barrier setup. This is a research proxy, not a live quote replay.
+    """
+    if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 40:
+        raise ValueError("A valid market symbol is required.")
+    if contract_type not in {"CALL", "PUT"}:
+        raise ValueError("Higher/Lower strategy supports CALL (Higher) or PUT (Lower).")
+    if not isinstance(expiry_ticks, int) or isinstance(expiry_ticks, bool) or not 1 <= expiry_ticks <= 100:
+        raise ValueError("Expiry must be a whole number from 1 to 100 ticks.")
+    if not isinstance(pip_size, int) or isinstance(pip_size, bool) or not 0 <= pip_size <= 10:
+        raise ValueError("Invalid market pip precision.")
+    try:
+        offset = float(barrier_offset)
+    except (TypeError, ValueError):
+        raise ValueError("Barrier offset must be numeric.")
+    if not math.isfinite(offset):
+        raise ValueError("Barrier offset must be finite.")
+    if (contract_type == "CALL" and offset < 0) or (contract_type == "PUT" and offset > 0):
+        raise ValueError("Barrier offset must be at or above entry for Higher, and at or below entry for Lower.")
+    if not isinstance(raw_ticks, list) or len(raw_ticks) > 5000:
+        raise ValueError("Supply between 500 and 5000 timestamped ticks.")
+    rows = []
+    previous = -math.inf
+    for i, item in enumerate(raw_ticks):
+        if not isinstance(item, dict):
+            raise ValueError(f"Tick {i+1} must contain epoch and quote.")
+        try:
+            epoch, quote = float(item["epoch"]), float(item["quote"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"Tick {i+1} has invalid epoch or quote.")
+        if not math.isfinite(epoch) or not math.isfinite(quote) or quote <= 0 or epoch < previous:
+            raise ValueError("Ticks must have valid positive quotes and non-decreasing timestamps.")
+        rows.append((epoch, quote))
+        previous = epoch
+    if len(rows) < max(500, expiry_ticks * 10 + 100):
+        raise ValueError("At least 500 timestamped ticks are required for this holdout test.")
+
+    split = int(len(rows) * 0.70)
+    # Momentum lookback is fixed before the holdout is examined.
+    lookback = max(2, min(5, expiry_ticks))
+    training_momentum = [
+        rows[i][1] - rows[i-lookback][1]
+        for i in range(lookback, split-expiry_ticks)
+    ]
+    if len(training_momentum) < 100:
+        raise ValueError("Insufficient training history for the momentum threshold.")
+    threshold = sorted(abs(x) for x in training_momentum)[int(0.60 * (len(training_momentum)-1))]
+    train_wins = train_losses = 0
+    for start in range(lookback, split-expiry_ticks):
+        momentum = rows[start][1] - rows[start-lookback][1]
+        entry, expiry = rows[start][1], rows[start+expiry_ticks][1]
+        barrier = entry + offset
+        decided = abs(momentum) >= threshold and ((momentum > 0) if contract_type == "CALL" else (momentum < 0))
+        if decided:
+            won = expiry > barrier if contract_type == "CALL" else expiry < barrier
+            if won: train_wins += 1
+            else: train_losses += 1
+    base_wins = base_losses = 0
+    for start in range(split, len(rows)-expiry_ticks, expiry_ticks+1):
+        entry, expiry = rows[start][1], rows[start+expiry_ticks][1]
+        barrier = entry + offset
+        won = expiry > barrier if contract_type == "CALL" else expiry < barrier
+        if won: base_wins += 1
+        else: base_losses += 1
+
+    wins = losses = skipped = 0
+    for start in range(split+lookback, len(rows)-expiry_ticks, expiry_ticks+1):
+        momentum = rows[start][1] - rows[start-lookback][1]
+        direction_matches = momentum > 0 if contract_type == "CALL" else momentum < 0
+        if not direction_matches or abs(momentum) < threshold:
+            skipped += 1
+            continue
+        entry, expiry = rows[start][1], rows[start+expiry_ticks][1]
+        barrier = entry + offset
+        won = expiry > barrier if contract_type == "CALL" else expiry < barrier
+        if won: wins += 1
+        else: losses += 1
+
+    def interval(w, n):
+        if not n: return None
+        z=1.96; p=w/n; d=1+z*z/n
+        c=(p+z*z/(2*n))/d
+        margin=z*math.sqrt((p*(1-p)+z*z/(4*n))/n)/d
+        return [round(max(0,c-margin)*100,2), round(min(1,c+margin)*100,2)]
+
+    signals=wins+losses
+    baseline=base_wins+base_losses
+    test_ci=interval(wins,signals)
+    base_ci=interval(base_wins,baseline)
+    edge=bool(signals>=100 and test_ci and base_ci and test_ci[0] > base_ci[1]+2)
+    return {
+        "symbol":symbol.strip(),"contract_type":contract_type,"expiry_ticks":expiry_ticks,
+        "barrier_offset":offset,"lookback_ticks":lookback,
+        "training_ticks":split,"holdout_ticks":len(rows)-split,
+        "momentum_threshold":round(threshold,10),
+        "signals_tested":signals,"skipped_holdout_cases":skipped,
+        "wins":wins,"losses":losses,
+        "strategy_win_rate_percent":round(100*wins/signals,2) if signals>=100 else None,
+        "strategy_confidence_interval_95_percent":test_ci if signals>=100 else None,
+        "holdout_baseline_rate_percent":round(100*base_wins/baseline,2) if baseline else None,
+        "baseline_confidence_interval_95_percent":base_ci,
+        "validated_edge":edge,
+        "status":"OUT-OF-SAMPLE EDGE DETECTED — REPEAT VALIDATION" if edge else "NO VALIDATED EDGE",
+        "mode":"research_only",
+        "limitations":[
+            "The first 70% trains a fixed momentum threshold; only the final 30% is scored.",
+            "Historical barrier is entry quote plus the supplied relative offset.",
+            "This does not replay Deriv proposal prices, payout, commissions, or execution.",
+            "A detected edge requires repeated walk-forward and multi-session validation; it is not a future win probability."
+        ]
+    }
