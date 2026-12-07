@@ -322,3 +322,29 @@ class DigitProbabilityValidationTests(unittest.TestCase):
         ticks=[{"epoch":i,"quote":"100.01"} for i in range(200)]
         with self.assertRaisesRegex(ValueError,"At least 500"):
             backtest_digit_probability_validation("TEST",ticks,"DIGITODD",1,pip_size=2)
+
+
+class SixDigitContractScannerTests(unittest.TestCase):
+    def test_scans_each_digit_contract_separately_and_fails_closed(self):
+        from app.research import scan_digit_contracts
+        ticks = [{"epoch": i, "quote": f"100.{i % 10:02d}"} for i in range(1600)]
+        result = scan_digit_contracts("TEST", ticks, 5, 5, 2)
+        expected = {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF", "DIGITODD", "DIGITEVEN"}
+        self.assertEqual(set(result["results"]), expected)
+        self.assertEqual(set(result["contracts_tested"]), expected)
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertIsNone(result["estimated_win_probability"])
+        self.assertFalse(result["execution_enabled"])
+        for contract, diagnostic in result["results"].items():
+            self.assertEqual(diagnostic["contract_type"], contract)
+            self.assertEqual(diagnostic["signal"], "NO TRADE")
+            self.assertIsNone(diagnostic["estimated_win_probability"])
+            self.assertEqual(diagnostic["expiry_ticks"], 5)
+        self.assertIsNone(result["results"]["DIGITODD"]["selected_digit"])
+        self.assertIsNone(result["results"]["DIGITEVEN"]["selected_digit"])
+
+    def test_scanner_rejects_missing_digit_barrier_for_barrier_contracts(self):
+        from app.research import scan_digit_contracts
+        ticks = [{"epoch": i, "quote": "100.01"} for i in range(400)]
+        with self.assertRaisesRegex(ValueError, "Select a digit"):
+            scan_digit_contracts("TEST", ticks, 2, None, 2)
