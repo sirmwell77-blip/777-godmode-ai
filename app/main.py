@@ -224,6 +224,25 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
               FROM strategy_bots WHERE id=:b AND user_id=:u"""),
               {"b":bot_id,"u":user_id}).mappings().first()
         if not bot:return
+        with engine.connect() as c:
+            linked=c.execute(text("SELECT deriv_loginid,deriv_token_enc FROM users WHERE id=:u"),
+                             {"u":user_id}).first()
+        if not linked or not linked[0] or not linked[1]:
+            raise RuntimeError("Connect your Deriv account before starting payout-aware paper sessions")
+        token=fernet().decrypt(linked[1].encode()).decode()
+        async with httpx.AsyncClient(timeout=15) as client:
+            account_response=await client.get(
+                "https://api.derivws.com/trading/v1/options/accounts",
+                headers={"Authorization":"Bearer "+token})
+        if account_response.status_code!=200:
+            raise RuntimeError("Could not verify the linked Deriv account currency")
+        account_data=account_response.json()
+        accounts=account_data.get("data",account_data.get("accounts",[]))
+        if isinstance(accounts,dict):accounts=[accounts]
+        account=next((x for x in accounts if
+                     (x.get("loginid") or x.get("account_id"))==linked[0]),None)
+        if not account or account.get("currency")!=bot["currency"]:
+            raise RuntimeError("Selected currency does not match your linked Deriv account currency")
         contract=bot["contract"]
         if contract not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
             with engine.begin() as c:
