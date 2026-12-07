@@ -14,7 +14,7 @@
 <div><label for="bot-name">Strategy name</label><input id="bot-name" maxlength="60" required value="My research strategy"></div>
 <div><label for="bot-market">Market symbol</label><input id="bot-market" maxlength="24" required value="1HZ100V"></div>
 <div><label for="bot-contract">Contract</label><select id="bot-contract"><option value="DIGITOVER">Digit Over</option><option value="DIGITUNDER">Digit Under</option><option value="DIGITMATCH">Digit Matches</option><option value="DIGITDIFF">Digit Differs</option><option value="CALL">CALL · price finishes above entry</option><option value="PUT">PUT · price finishes below entry</option></select></div>
-<div><label for="bot-currency">Account currency</label><select id="bot-currency"><option>USD</option><option>EUR</option><option>GBP</option></select></div>
+<div><label for="bot-currency">Account currency (must match linked Deriv account)</label><select id="bot-currency"><option>USD</option><option>EUR</option><option>GBP</option></select></div>
 <div><label for="bot-expiry">Expiry (ticks)</label><select id="bot-expiry"><option>1</option><option>2</option><option>3</option><option selected>5</option><option>10</option><option>15</option><option>20</option><option>30</option></select></div>
 <div><label for="bot-stake">Paper stake (proposal amount)</label><input id="bot-stake" type="number" min="0.35" max="100" step="0.01" value="1" required></div>
 <div><label for="bot-max-loss">Session loss limit (stake multiples)</label><input id="bot-max-loss" type="number" min="1" max="20" value="3" required></div>
