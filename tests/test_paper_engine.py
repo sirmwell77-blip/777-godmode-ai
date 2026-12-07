@@ -1,6 +1,6 @@
 import unittest
 
-from app.paper_engine import evaluate_contract, last_digit
+from app.paper_engine import evaluate_contract, last_digit, session_stop_reason
 
 
 class PaperEngineTests(unittest.TestCase):
@@ -28,6 +28,18 @@ class PaperEngineTests(unittest.TestCase):
     def test_invalid_precision_rejected(self):
         with self.assertRaises(ValueError):
             last_digit("100.1", 12)
+
+    def test_session_stops_at_take_profit(self):
+        self.assertIn("Take-profit", session_stop_reason(3, 3, 3, 3, 10))
+
+    def test_session_stops_at_loss_limit(self):
+        self.assertIn("loss limit", session_stop_reason(-3, 3, 3, 5, 10))
+
+    def test_session_stops_at_round_limit(self):
+        self.assertIn("Maximum paper rounds", session_stop_reason(0, 5, 3, 3, 5))
+
+    def test_session_continues_inside_limits(self):
+        self.assertIsNone(session_stop_reason(1, 2, 3, 3, 5))
 
 
 if __name__ == "__main__":
