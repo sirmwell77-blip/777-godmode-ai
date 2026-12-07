@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
 from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history, compare_strategy_histories
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
-from app.tick_collector import run_public_tick_collector
+from app.tick_collector import BATCH_SIZE, run_public_tick_collector
 from app.research_readiness import assess_market_readiness
 
 APP_ID = os.getenv("DERIV_APP_ID", "d-2tj63j6")
@@ -1005,7 +1005,7 @@ def get_bot_tick_collector(request: Request, bot_id: int):
     active=bool(state and state["status"] in {"CONNECTING","RUNNING","RECONNECTING","RESTART_PENDING"})
     return {"symbol":symbol,"active":active,"started_by_this_user":bool(own and own[0]),
         "subscriber_count":int(subscriber_count),"collector":dict(state) if state else None,
-        "batch_size":5000,"source":"Deriv public ticks","account_token_used":False,
+        "batch_size":BATCH_SIZE,"source":"Deriv public ticks","account_token_used":False,
         "live_trading_enabled":False}
 
 
@@ -1039,7 +1039,7 @@ async def control_bot_tick_collector(request: Request, bot_id: int, payload: dic
     if action=="start":
         await start_collector_task(symbol)
         return {"symbol":symbol,"active":True,"action":"started",
-          "batch_size":5000,"source":"Deriv public ticks","account_token_used":False,
+          "batch_size":BATCH_SIZE,"source":"Deriv public ticks","account_token_used":False,
           "orders_sent":False,"persistent_subscription":True,
           "message":"Collection started and your opt-in is saved. It will resume after an application restart."}
     if not subscriber_count:
