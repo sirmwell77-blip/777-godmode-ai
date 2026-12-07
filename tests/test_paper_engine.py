@@ -128,3 +128,42 @@ class PayoutHistorySummaryTests(unittest.TestCase):
         from app.paper_engine import summarize_payout_history
         rows=[{"ask_price":1,"payout":1,"net_profit":0,"stake":1,"outcome":"WIN"}]
         self.assertEqual(summarize_payout_history(rows)["sample_count"],0)
+
+class StrategyHistoryComparisonTests(unittest.TestCase):
+    def test_ranks_only_within_matching_market_expiry_currency(self):
+        from app.paper_engine import compare_strategy_histories
+        records=[]
+        for bot_id,name,contract,expiry,net,outcome in [
+            (1,"Better","DIGITDIFF",5,.85,"WIN"),
+            (2,"Worse","DIGITMATCH",5,-1,"LOSS"),
+            (3,"Other expiry","DIGITDIFF",10,.85,"WIN")]:
+            for _ in range(100):
+                records.append({"bot_id":bot_id,"name":name,"market":"R_100",
+                    "contract":contract,"expiry_ticks":expiry,"currency":"USD","stake":1,
+                    "ask_price":1,"payout":1.85,"net_profit":net,"outcome":outcome})
+        result=compare_strategy_histories(records)
+        self.assertEqual(len(result["cohorts"]),2)
+        cohort=next(x for x in result["cohorts"] if x["expiry_ticks"]==5)
+        self.assertEqual(cohort["qualified_strategy_count"],2)
+        ranked=[x for x in cohort["strategies"] if x["rank"] is not None]
+        self.assertEqual(ranked[0]["name"],"Better")
+        self.assertEqual(ranked[0]["rank"],1)
+        self.assertEqual(result["signal"],"NO TRADE")
+        self.assertIsNone(result["forward_expected_value"])
+
+    def test_does_not_rank_strategy_below_minimum_sample(self):
+        from app.paper_engine import compare_strategy_histories
+        rows=[{"bot_id":7,"name":"Small","market":"R_10","contract":"CALL",
+            "expiry_ticks":3,"currency":"USD","stake":1,"ask_price":1,
+            "payout":2,"net_profit":1,"outcome":"WIN"}]*99
+        result=compare_strategy_histories(rows)
+        self.assertEqual(result["cohorts"][0]["qualified_strategy_count"],0)
+        self.assertIsNone(result["cohorts"][0]["strategies"][0]["rank"])
+
+    def test_currency_and_market_are_separate_cohorts(self):
+        from app.paper_engine import compare_strategy_histories
+        base={"bot_id":1,"name":"A","market":"R_10","contract":"CALL",
+            "expiry_ticks":3,"currency":"USD","stake":1,"ask_price":1,
+            "payout":2,"net_profit":1,"outcome":"WIN"}
+        rows=[base,{**base,"bot_id":2,"market":"R_25"},{**base,"bot_id":3,"currency":"EUR"}]
+        self.assertEqual(len(compare_strategy_histories(rows)["cohorts"]),3)
