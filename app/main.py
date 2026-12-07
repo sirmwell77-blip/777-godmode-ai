@@ -302,11 +302,16 @@ def save_bot(request: Request, payload: dict):
     return {"saved": True, "bot_id": bot_id, "mode": "paper_research",
             "execution_enabled": False, "message": "Strategy saved. No bot is running and no order was placed."}
 
-async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency):
+async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit=None):
     """Fetch a current Deriv proposal; never buys a contract."""
     request = {"proposal":1,"amount":float(stake),"basis":"stake",
       "contract_type":contract,"currency":currency,"duration":int(expiry_ticks),
       "duration_unit":"t","underlying_symbol":market}
+    if contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        if digit is None or int(digit) < 0 or int(digit) > 9:
+            raise ValueError("Choose a last-digit prediction from 0 to 9 for digit contracts.")
+        # Deriv uses barrier for the predicted digit / digit threshold.
+        request["barrier"] = str(int(digit))
     uri = "wss://api.derivws.com/trading/v1/options/ws/public"
     async with websockets.connect(uri,open_timeout=12,close_timeout=3,
                                   ping_interval=20,max_size=2**20) as ws:
@@ -336,7 +341,7 @@ async def bot_payout_economics(bot_id: int, request: Request):
         raise HTTPException(422, "Payout economics is not available for this contract in this release.")
     try:
         proposal = await fetch_paper_proposal(bot["market"],bot["contract"],
-            int(bot["expiry_ticks"]),bot["stake"],bot["currency"])
+            int(bot["expiry_ticks"]),bot["stake"],bot["currency"],bot.get("digit"))
         result = payout_economics(proposal["ask_price"],proposal["payout"],bot["stake"])
     except (RuntimeError,ValueError,TypeError,KeyError) as exc:
         raise HTTPException(502, "A valid Deriv proposal was not available: "+str(exc)[:160])
@@ -455,7 +460,7 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                 if not state or state[0]!="RUNNING_FEED":break
                 if position is None:
                     proposal=await fetch_paper_proposal(bot["market"],contract,bot["expiry_ticks"],
-                                                        bot["stake"],bot["currency"])
+                                                        bot["stake"],bot["currency"],bot.get("digit"))
                     position={"quote":quote_text,"epoch":epoch,"remaining":int(bot["expiry_ticks"]),
                               "pip_size":pip_size,"proposal":proposal}
                     continue
