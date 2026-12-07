@@ -167,3 +167,14 @@ class StrategyHistoryComparisonTests(unittest.TestCase):
             "payout":2,"net_profit":1,"outcome":"WIN"}
         rows=[base,{**base,"bot_id":2,"market":"R_25"},{**base,"bot_id":3,"currency":"EUR"}]
         self.assertEqual(len(compare_strategy_histories(rows)["cohorts"]),3)
+
+
+class PaperEntryGateTests(unittest.TestCase):
+    def test_unvalidated_entry_rules_fail_closed(self):
+        from app.paper_engine import paper_entry_gate
+        result = paper_entry_gate()
+        self.assertFalse(result["allowed"])
+        self.assertEqual(result["signal"], "NO TRADE")
+        self.assertFalse(result["execution_enabled"])
+        self.assertFalse(result["live_trading_enabled"])
+        self.assertIn("entry-rule notes are descriptive only", result["reason"])
