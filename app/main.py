@@ -60,6 +60,10 @@ def db_init():
             c.execute(text("ALTER TABLE strategy_bots ADD COLUMN take_profit_stakes REAL NOT NULL DEFAULT 3"))
         if "currency" not in bot_columns:
             c.execute(text("ALTER TABLE strategy_bots ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'"))
+        if "expiry_unit" not in bot_columns:
+            c.execute(text("ALTER TABLE strategy_bots ADD COLUMN expiry_unit TEXT NOT NULL DEFAULT 't'"))
+        if "barrier_offset" not in bot_columns:
+            c.execute(text("ALTER TABLE strategy_bots ADD COLUMN barrier_offset REAL NOT NULL DEFAULT 0"))
         c.execute(text(f"""CREATE TABLE IF NOT EXISTS bot_paper_rounds (
           id {id_type}, user_id INTEGER NOT NULL, bot_id INTEGER NOT NULL,
           session_id INTEGER NOT NULL, round_number INTEGER NOT NULL,
@@ -244,7 +248,7 @@ def bot_studio(request: Request):
 def list_bots(request: Request):
     user = require_user(request)
     with engine.connect() as c:
-        rows = c.execute(text("""SELECT id,name,market,contract,expiry_ticks,stake,
+        rows = c.execute(text("""SELECT id,name,market,contract,expiry_ticks,expiry_unit,barrier_offset,stake,
           max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,digit,entry_rule,mode,created_at
           FROM strategy_bots WHERE user_id=:u ORDER BY id DESC LIMIT 100"""),
           {"u": user["id"]}).mappings().all()
@@ -353,6 +357,8 @@ async def save_bot(request: Request, payload: dict):
         raise HTTPException(400, "Entry rule must be 500 characters or fewer.")
     try:
         expiry = int(payload.get("expiry_ticks"))
+        expiry_unit = str(payload.get("expiry_unit", "t")).lower()
+        barrier_offset = float(payload.get("barrier_offset", 0) or 0)
         stake = float(payload.get("stake"))
         loss_limit = int(payload.get("max_session_loss_stakes"))
         rounds = int(payload.get("max_consecutive_rounds"))
@@ -360,8 +366,15 @@ async def save_bot(request: Request, payload: dict):
         take_profit = float(payload.get("take_profit_stakes", 3))
     except (TypeError, ValueError):
         raise HTTPException(400, "Expiry, stake, risk limits, take-profit and digit must be valid numbers.")
-    if expiry not in {1, 2, 3, 5, 10, 15, 20, 30}:
-        raise HTTPException(400, "Expiry must be one of the supported tick intervals.")
+    expiry_limits = {"t":1000,"s":86400,"m":1440,"h":24,"d":7}
+    if expiry_unit not in expiry_limits or expiry < 1 or expiry > expiry_limits[expiry_unit]:
+        raise HTTPException(400, "Expiry must be a positive supported tick/second/minute/hour/day value.")
+    if not __import__("math").isfinite(barrier_offset) or abs(barrier_offset)>1e9:
+        raise HTTPException(400, "Barrier offset must be a finite number within supported bounds.")
+    if expiry_unit != "t" and contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        raise HTTPException(400, "Digit contracts currently require tick-based expiry.")
+    if barrier_offset and contract not in {"CALL","PUT"}:
+        raise HTTPException(400, "Barrier offsets are currently supported only for CALL/PUT contracts.")
     if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
         raise HTTPException(400, "Paper stake is outside the configured limit.")
     if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9
@@ -370,14 +383,14 @@ async def save_bot(request: Request, payload: dict):
     if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"} and digit != 5:
         # Digit field is stored for a consistent schema; it has no meaning for non-digit contracts.
         digit = 5
-    await validate_paper_configuration(market.strip().upper(),contract,expiry,stake,currency,digit)
+    await validate_paper_configuration(market.strip().upper(),contract,expiry,stake,currency,digit,expiry_unit,barrier_offset)
     params = {"u":user["id"],"n":name.strip(),"m":market.strip().upper(),"ct":contract,
-              "e":expiry,"s":stake,"l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,
+              "e":expiry,"unit":expiry_unit,"offset":barrier_offset,"s":stake,"l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,
               "rule":rule.strip(),"currency":currency,"t":now()}
     insert_sql = """INSERT INTO strategy_bots
-      (user_id,name,market,contract,expiry_ticks,stake,max_session_loss_stakes,
+      (user_id,name,market,contract,expiry_ticks,expiry_unit,barrier_offset,stake,max_session_loss_stakes,
        max_consecutive_rounds,take_profit_stakes,digit,currency,entry_rule,mode,created_at)
-      VALUES(:u,:n,:m,:ct,:e,:s,:l,:r,:tp,:d,:currency,:rule,'paper_research',:t)"""
+      VALUES(:u,:n,:m,:ct,:e,:unit,:offset,:s,:l,:r,:tp,:d,:currency,:rule,'paper_research',:t)"""
     if engine.dialect.name == "postgresql":
         insert_sql += " RETURNING id"
     with engine.begin() as c:
@@ -408,6 +421,8 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
         raise HTTPException(400, "Entry rule must be 500 characters or fewer.")
     try:
         expiry = int(payload.get("expiry_ticks"))
+        expiry_unit = str(payload.get("expiry_unit", "t")).lower()
+        barrier_offset = float(payload.get("barrier_offset", 0) or 0)
         stake = float(payload.get("stake"))
         loss_limit = int(payload.get("max_session_loss_stakes"))
         rounds = int(payload.get("max_consecutive_rounds"))
@@ -415,8 +430,15 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
         take_profit = float(payload.get("take_profit_stakes", 3))
     except (TypeError, ValueError):
         raise HTTPException(400, "Expiry, stake, risk limits, take-profit and digit must be valid numbers.")
-    if expiry not in {1, 2, 3, 5, 10, 15, 20, 30}:
-        raise HTTPException(400, "Expiry must be one of the supported tick intervals.")
+    expiry_limits = {"t":1000,"s":86400,"m":1440,"h":24,"d":7}
+    if expiry_unit not in expiry_limits or expiry < 1 or expiry > expiry_limits[expiry_unit]:
+        raise HTTPException(400, "Expiry must be a positive supported tick/second/minute/hour/day value.")
+    if not __import__("math").isfinite(barrier_offset) or abs(barrier_offset)>1e9:
+        raise HTTPException(400, "Barrier offset must be a finite number within supported bounds.")
+    if expiry_unit != "t" and contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        raise HTTPException(400, "Digit contracts currently require tick-based expiry.")
+    if barrier_offset and contract not in {"CALL","PUT"}:
+        raise HTTPException(400, "Barrier offsets are currently supported only for CALL/PUT contracts.")
     if not (0.35 <= stake <= float(os.getenv("MAX_PAPER_STAKE", "100"))):
         raise HTTPException(400, "Paper stake is outside the configured limit.")
     if not (1 <= loss_limit <= 20 and 1 <= rounds <= 100 and 0 <= digit <= 9
@@ -424,7 +446,7 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
         raise HTTPException(400, "Risk limits, take-profit or digit are outside allowed ranges.")
     if contract not in {"DIGITOVER", "DIGITUNDER", "DIGITMATCH", "DIGITDIFF"}:
         digit = 5
-    await validate_paper_configuration(market.strip().upper(),contract,expiry,stake,currency,digit)
+    await validate_paper_configuration(market.strip().upper(),contract,expiry,stake,currency,digit,expiry_unit,barrier_offset)
     with engine.begin() as c:
         active = c.execute(text("""SELECT id FROM bot_sessions
           WHERE bot_id=:b AND user_id=:u AND status IN ('RUNNING_FEED','ARMED_WAITING_FOR_FEED')"""),
@@ -432,10 +454,10 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
         if active:
             raise HTTPException(409, "Pause or stop this paper session before editing its strategy.")
         result = c.execute(text("""UPDATE strategy_bots SET name=:n,market=:m,contract=:ct,
-          expiry_ticks=:e,stake=:s,max_session_loss_stakes=:l,max_consecutive_rounds=:r,
+          expiry_ticks=:e,expiry_unit=:unit,barrier_offset=:offset,stake=:s,max_session_loss_stakes=:l,max_consecutive_rounds=:r,
           take_profit_stakes=:tp,digit=:d,currency=:currency,entry_rule=:rule
           WHERE id=:b AND user_id=:u"""),
-          {"n":name.strip(),"m":market.strip().upper(),"ct":contract,"e":expiry,"s":stake,
+          {"n":name.strip(),"m":market.strip().upper(),"ct":contract,"e":expiry,"unit":expiry_unit,"offset":barrier_offset,"s":stake,
            "l":loss_limit,"r":rounds,"tp":take_profit,"d":digit,"currency":currency,
            "rule":rule.strip(),"b":bot_id,"u":user["id"]})
         if result.rowcount == 0:
@@ -443,16 +465,27 @@ async def update_bot(request: Request, bot_id: int, payload: dict):
     return {"updated":True,"bot_id":bot_id,"execution_enabled":False,
             "message":"Strategy updated. No bot is running and no order was placed."}
 
-async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit=None):
-    """Fetch a current Deriv proposal; never buys a contract."""
+async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit=None,
+                              expiry_unit="t", barrier_offset=0.0):
+    """Fetch a current read-only Deriv proposal; never buys a contract."""
     req_id = int(time.time() * 1000) % 2147483000
+    unit = str(expiry_unit or "t").lower()
+    if unit not in {"t","s","m","h","d"}:
+        raise ValueError("Unsupported expiry unit.")
     request = {"proposal":1,"amount":float(stake),"basis":"stake",
       "contract_type":contract,"currency":currency,"duration":int(expiry_ticks),
-      "duration_unit":"t","underlying_symbol":market,"req_id":req_id}
+      "duration_unit":unit,"underlying_symbol":market,"req_id":req_id}
     if contract in {"DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
+        if unit != "t":
+            raise ValueError("Digit contracts require tick-based expiry in this builder.")
         if digit is None or int(digit) < 0 or int(digit) > 9:
             raise ValueError("Choose a last-digit prediction from 0 to 9 for digit contracts.")
         request["barrier"] = str(int(digit))
+    elif contract in {"CALL","PUT"} and float(barrier_offset or 0) != 0:
+        offset=float(barrier_offset)
+        if not __import__("math").isfinite(offset):
+            raise ValueError("Barrier offset must be finite.")
+        request["barrier"] = format(offset, "+.10g")
     uri = "wss://api.derivws.com/trading/v1/options/ws/public"
     async with websockets.connect(uri,open_timeout=12,close_timeout=3,
                                   ping_interval=20,max_size=2**20) as ws:
@@ -469,16 +502,21 @@ async def fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, 
             if isinstance(proposal,dict):
                 return {"ask_price":float(proposal["ask_price"]),
                         "payout":float(proposal["payout"]),"currency":currency,
-                        "duration_ticks":int(expiry_ticks),"barrier":request.get("barrier")}
+                        "duration_value":int(expiry_ticks),"duration_unit":unit,
+                        "duration_ticks":int(expiry_ticks) if unit=="t" else None,
+                        "barrier":request.get("barrier")}
     raise RuntimeError("Deriv did not return a price proposal before timeout.")
 
 
-async def validate_paper_configuration(market, contract, expiry_ticks, stake, currency, digit):
+async def validate_paper_configuration(market, contract, expiry_ticks, stake, currency, digit,
+                                       expiry_unit="t", barrier_offset=0.0):
     """A fresh proposal is the final read-only check for expiry and barrier validity."""
     try:
-        quote = await fetch_paper_proposal(market, contract, expiry_ticks, stake, currency, digit)
-        return {"valid":True,"duration_ticks":int(expiry_ticks),"barrier":quote.get("barrier"),
-                "ask_price":quote["ask_price"],"payout":quote["payout"],"currency":currency}
+        quote = await fetch_paper_proposal(market, contract, expiry_ticks, stake, currency,
+                                           digit, expiry_unit, barrier_offset)
+        return {"valid":True,"duration_value":int(expiry_ticks),"duration_unit":expiry_unit,
+                "barrier":quote.get("barrier"),"ask_price":quote["ask_price"],
+                "payout":quote["payout"],"currency":currency}
     except (RuntimeError,ValueError,TypeError,KeyError,asyncio.TimeoutError) as exc:
         raise HTTPException(400,"Deriv did not validate this contract configuration: "+str(exc)[:160])
 
@@ -488,7 +526,7 @@ async def bot_payout_economics(bot_id: int, request: Request):
     """Fetch a fresh read-only proposal and show its break-even hurdle."""
     user = require_user(request)
     with engine.connect() as connection:
-        bot = connection.execute(text("""SELECT market,contract,expiry_ticks,stake,currency,digit
+        bot = connection.execute(text("""SELECT market,contract,expiry_ticks,expiry_unit,barrier_offset,stake,currency,digit
           FROM strategy_bots WHERE id=:b AND user_id=:u"""),
           {"b":bot_id,"u":user["id"]}).mappings().first()
     if not bot:
@@ -497,12 +535,15 @@ async def bot_payout_economics(bot_id: int, request: Request):
         raise HTTPException(422, "Payout economics is not available for this contract in this release.")
     try:
         proposal = await fetch_paper_proposal(bot["market"],bot["contract"],
-            int(bot["expiry_ticks"]),bot["stake"],bot["currency"],bot.get("digit"))
+            int(bot["expiry_ticks"]),bot["stake"],bot["currency"],bot.get("digit"),
+            bot.get("expiry_unit","t"),bot.get("barrier_offset",0))
         result = payout_economics(proposal["ask_price"],proposal["payout"],bot["stake"])
     except (RuntimeError,ValueError,TypeError,KeyError) as exc:
         raise HTTPException(502, "A valid Deriv proposal was not available: "+str(exc)[:160])
     result.update({"market":bot["market"],"contract":bot["contract"],
-        "expiry_ticks":int(bot["expiry_ticks"]),"currency":bot["currency"],
+        "expiry_ticks":int(bot["expiry_ticks"]) if bot.get("expiry_unit","t")=="t" else None,
+        "expiry_value":int(bot["expiry_ticks"]),"expiry_unit":bot.get("expiry_unit","t"),
+        "barrier_offset":float(bot.get("barrier_offset",0) or 0),"currency":bot["currency"],
         "source":"fresh Deriv proposal snapshot","execution_enabled":False,
         "live_trading_enabled":False,"mode":"read_only_research"})
     return result
@@ -555,7 +596,7 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
     key=(user_id,bot_id)
     try:
         with engine.connect() as c:
-            bot=c.execute(text("""SELECT market,contract,expiry_ticks,stake,
+            bot=c.execute(text("""SELECT market,contract,expiry_ticks,expiry_unit,barrier_offset,stake,
               max_session_loss_stakes,max_consecutive_rounds,take_profit_stakes,digit,currency
               FROM strategy_bots WHERE id=:b AND user_id=:u"""),
               {"b":bot_id,"u":user_id}).mappings().first()
@@ -616,14 +657,21 @@ async def run_paper_bot(user_id: int, bot_id: int, session_id: int):
                 if not state or state[0]!="RUNNING_FEED":break
                 if position is None:
                     proposal=await fetch_paper_proposal(bot["market"],contract,bot["expiry_ticks"],
-                                                        bot["stake"],bot["currency"],bot.get("digit"))
+                        bot["stake"],bot["currency"],bot.get("digit"),
+                        bot.get("expiry_unit","t"),bot.get("barrier_offset",0))
+                    unit=bot.get("expiry_unit","t")
                     position={"quote":quote_text,"epoch":epoch,"remaining":int(bot["expiry_ticks"]),
-                              "pip_size":pip_size,"proposal":proposal}
+                              "target_epoch":epoch+int(bot["expiry_ticks"])*{"s":1,"m":60,"h":3600,"d":86400}.get(unit,0),
+                              "expiry_unit":unit,"pip_size":pip_size,"proposal":proposal}
                     continue
-                position["remaining"]-=1
-                if position["remaining"]>0:continue
+                if position["expiry_unit"]=="t":
+                    position["remaining"]-=1
+                    if position["remaining"]>0:continue
+                elif epoch < position["target_epoch"]:
+                    continue
                 result=evaluate_contract(contract,position["quote"],quote_text,
-                                         target_digit=bot["digit"],pip_size=pip_size)
+                                         target_digit=bot["digit"],pip_size=pip_size,
+                                         barrier_offset=bot.get("barrier_offset",0))
                 pricing=position["proposal"]
                 payout_result=payout_aware_result(result["outcome"],pricing["ask_price"],
                                                   pricing["payout"],bot["stake"])
@@ -1393,7 +1441,7 @@ def bot_archive_validation(bot_id: int, request: Request):
     """Validate a digit strategy against archived, non-overlapping capture windows."""
     user = require_user(request)
     with engine.connect() as c:
-        bot = c.execute(text("""SELECT market,contract,expiry_ticks,digit FROM strategy_bots
+        bot = c.execute(text("""SELECT market,contract,expiry_ticks,expiry_unit,barrier_offset,digit FROM strategy_bots
           WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
         if not bot:
             raise HTTPException(404, "Saved strategy not found.")
@@ -1713,6 +1761,8 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
         raise HTTPException(404, "Saved strategy not found.")
     if bot["contract"] not in {"CALL","PUT","DIGITOVER","DIGITUNDER","DIGITMATCH","DIGITDIFF"}:
         raise HTTPException(422, "This contract is not supported by the current holdout engine.")
+    if bot.get("expiry_unit","t")!="t" and bot["contract"] not in {"CALL","PUT"}:
+        raise HTTPException(422, "Digit contract holdout currently supports tick expiry only.")
     uri = "wss://api.derivws.com/trading/v1/options/ws/public"
     try:
         async with websockets.connect(uri, open_timeout=12, close_timeout=3, max_size=2**20) as ws:
@@ -1751,7 +1801,8 @@ async def bot_strategy_backtest(bot_id: int, request: Request):
             result["walk_forward"]=backtest_digit_walk_forward(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
             result["probability_validation"]=backtest_digit_probability_validation(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),int(bot["digit"]),pip_size)
         else:
-            result=backtest_bot_directional_baseline(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),pip_size)
+            result=backtest_bot_directional_baseline(bot["market"],ticks,bot["contract"],int(bot["expiry_ticks"]),pip_size,
+                bot.get("expiry_unit","t"),bot.get("barrier_offset",0))
     except (ValueError,TypeError) as exc:
         raise HTTPException(422,str(exc))
     result["source"]="Deriv public ticks_history"
