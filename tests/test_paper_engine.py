@@ -44,3 +44,24 @@ class PaperEngineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PayoutAwarePaperTests(unittest.TestCase):
+    def test_win_is_payout_less_ask(self):
+        from app.paper_engine import payout_aware_result
+        r=payout_aware_result("WIN",1,1.85,1)
+        self.assertAlmostEqual(r["net_profit"],0.85)
+
+    def test_loss_is_full_ask_price(self):
+        from app.paper_engine import payout_aware_result
+        r=payout_aware_result("LOSS",1,1.85,1)
+        self.assertAlmostEqual(r["net_profit"],-1)
+
+    def test_result_is_normalized_by_stake(self):
+        from app.paper_engine import payout_aware_result
+        self.assertAlmostEqual(payout_aware_result("WIN",2,3.5,0.5)["result_r"],3)
+
+    def test_invalid_proposal_is_rejected(self):
+        from app.paper_engine import payout_aware_result
+        for args in [("WIN",0,1,1),("WIN",2,1,1),("LOSS",1,2,0)]:
+            with self.assertRaises(ValueError):payout_aware_result(*args)
