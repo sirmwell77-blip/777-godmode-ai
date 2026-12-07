@@ -88,15 +88,18 @@ def save_tick_collection(connection, symbol, ticks, pip_size, source, captured_a
         "tick_count": len(normalized), "duplicate_rows": duplicate_rows,
         "pip_size": pip_size, "digest": digest,
     }
-    insert = text("""
+    insert_sql = """
         INSERT INTO market_tick_collections
         (symbol,source,captured_at,start_epoch,end_epoch,tick_count,duplicate_rows,pip_size,content_sha256)
         VALUES (:symbol,:source,:captured_at,:start_epoch,:end_epoch,:tick_count,:duplicate_rows,:pip_size,:digest)
-    """)
+    """
     if connection.dialect.name == "postgresql":
-        collection_id = connection.execute(insert.returning(text("id")), params).scalar_one()
+        # TextClause has no .returning(); put RETURNING in the SQL statement.
+        collection_id = connection.execute(
+            text(insert_sql + " RETURNING id"), params
+        ).scalar_one()
     else:
-        collection_id = connection.execute(insert, params).lastrowid
+        collection_id = connection.execute(text(insert_sql), params).lastrowid
     connection.execute(text("""
         INSERT INTO market_archive_ticks (collection_id,tick_index,epoch,quote,pip_size)
         VALUES (:collection_id,:tick_index,:epoch,:quote,:pip_size)
