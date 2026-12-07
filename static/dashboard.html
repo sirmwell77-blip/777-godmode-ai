@@ -532,7 +532,10 @@ Promise.all([fetch('/health').then(r=>r.json()),fetch('/api/me').then(r=>r.json(
      const historical=(data.historical_win_rate_status==='VALIDATED'&&Number.isFinite(data.historical_win_rate))
        ?data.historical_win_rate+'%':'N/A — not validated';
      let diagnostic='Win probability: '+probability+' · Historical win rate: '+historical;
-     if(data.digit_distribution)diagnostic+=' · Observed digits: '+Object.entries(data.digit_distribution).map(([d,n])=>d+': '+n).join(' / ')+' (descriptive only)';
+     if(data.conditional_event_frequency_percent!==undefined){
+      diagnostic+=' · Conditional frequency: '+data.conditional_event_frequency_percent+'% (research candidate, not forecast) · Baseline: '+(data.unconditional_baseline_percent??'N/A')+'% · Current-digit training support: '+(data.context_training_transitions??0);
+      diagnostic+=' · '+(data.candidate_status||'Holdout validation required');
+     }else if(data.digit_distribution)diagnostic+=' · Observed digits: '+Object.entries(data.digit_distribution).map(([d,n])=>d+': '+n).join(' / ')+' (descriptive only)';
      else if(data.barrier_distance_atr!==undefined)diagnostic+=' · Barrier distance: '+data.barrier_distance_atr+' ATR';
      else if(data.inside_range!==undefined)diagnostic+=' · Current price inside range: '+(data.inside_range?'Yes':'No');
      else if(data.evidence_confidence!==null&&data.evidence_confidence!==undefined)diagnostic+=' · Evidence score: '+data.evidence_confidence+'/100 (not win probability)';
