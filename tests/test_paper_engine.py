@@ -241,7 +241,7 @@ class ConfiguredExpiryAndBarrierTests(unittest.TestCase):
 
     def test_digit_contract_rejects_directional_barrier_offset(self):
         from app.paper_engine import evaluate_contract
-        with self.assertRaisesRegex(ValueError,"only for CALL/PUT"):
+        with self.assertRaisesRegex(ValueError,"not supported for digit contracts"):
             evaluate_contract("DIGITMATCH","100","100.01",target_digit=1,barrier_offset=0.1)
 
     def test_timed_expiry_resolves_first_tick_at_or_after_target(self):
