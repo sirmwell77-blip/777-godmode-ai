@@ -529,6 +529,54 @@ async def validate_paper_configuration(market, contract, expiry_ticks, stake, cu
         raise HTTPException(400,"Deriv did not validate this contract configuration: "+str(exc)[:160])
 
 
+@app.get("/api/bots/{bot_id}/configuration-check")
+async def bot_configuration_check(bot_id: int, request: Request):
+    """Re-check a saved strategy against Deriv contract availability and a fresh proposal."""
+    user = require_user(request)
+    with engine.connect() as connection:
+        bot = connection.execute(text("""SELECT id,name,market,contract,expiry_ticks,expiry_unit,
+          barrier_offset,stake,currency,digit FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+    if not bot:
+        raise HTTPException(404, "Saved strategy not found.")
+    config = {
+        "strategy_id": int(bot["id"]), "name": bot["name"], "market": bot["market"],
+        "contract": bot["contract"], "expiry_value": int(bot["expiry_ticks"]),
+        "expiry_unit": bot.get("expiry_unit") or "t",
+        "barrier_offset": float(bot.get("barrier_offset") or 0),
+        "stake": float(bot["stake"]), "currency": bot["currency"],
+        "digit": int(bot["digit"])
+    }
+    try:
+        await require_market_contract(config["market"], config["contract"])
+        proposal = await validate_paper_configuration(
+            config["market"], config["contract"], config["expiry_value"],
+            config["stake"], config["currency"], config["digit"],
+            config["expiry_unit"], config["barrier_offset"])
+        return {
+            "valid": True, "status": "CONFIGURATION VALIDATED",
+            "checked_at": now(), "configuration": config,
+            "proposal_check": proposal, "execution_enabled": False,
+            "live_trading_enabled": False,
+            "message": "Deriv currently lists this contract and accepted a fresh proposal for the saved expiry and barrier. This is configuration validation, not a signal or trade."
+        }
+    except HTTPException as exc:
+        return {
+            "valid": False, "status": "CONFIGURATION MISMATCH",
+            "checked_at": now(), "configuration": config,
+            "reason": str(exc.detail), "execution_enabled": False,
+            "live_trading_enabled": False
+        }
+    except Exception as exc:
+        logger.info("Saved strategy %s configuration check failed: %s", bot_id, type(exc).__name__)
+        return {
+            "valid": False, "status": "CONFIGURATION NOT VERIFIED",
+            "checked_at": now(), "configuration": config,
+            "reason": "Deriv contract or proposal validation is temporarily unavailable.",
+            "execution_enabled": False, "live_trading_enabled": False
+        }
+
+
 @app.post("/api/bots/{bot_id}/payout-economics")
 async def bot_payout_economics(bot_id: int, request: Request):
     """Fetch a fresh read-only proposal and show its break-even hurdle."""
