@@ -679,6 +679,98 @@ def backtest_digit_strategy(symbol: str, raw_ticks: Any, contract_type: str,
     }
 
 
+
+def backtest_digit_walk_forward(symbol: str, raw_ticks: Any, contract_type: str,
+                                expiry_ticks: int, digit: int | None = None,
+                                pip_size: int = 2) -> dict[str, Any]:
+    """Three expanding-window, chronological out-of-sample folds for digit strategies."""
+    # Reuse the strict input validation and digit extraction from the primary holdout.
+    base = backtest_digit_strategy(symbol, raw_ticks, contract_type, expiry_ticks, digit, pip_size)
+    ticks = _validated_digit_ticks(raw_ticks, pip_size)
+    digits = [row["digit"] for row in ticks]
+    n = len(digits)
+    boundaries = [int(n * 0.50), int(n * 0.65), int(n * 0.80), n]
+    folds = []
+    total_wins = total_losses = total_skipped = total_windows = 0
+    total_insufficient = total_no_edge = 0
+    for fold_no, (train_end, test_end) in enumerate(zip(boundaries[:-1], boundaries[1:]), 1):
+        train_counts, train_baseline = _digit_transition_counts(digits, expiry_ticks, train_end)
+        baseline_n = sum(train_baseline.values())
+        baseline_wins = sum(count for value, count in train_baseline.items()
+                             if _digit_event(contract_type, value, digit))
+        baseline_ci = _wilson_interval(baseline_wins, baseline_n)
+        wins = losses = skipped = insufficient = no_edge = 0
+        windows = list(range(train_end, test_end - expiry_ticks, expiry_ticks + 1))
+        for index in windows:
+            context = train_counts.get(digits[index], {})
+            context_n = sum(context.values())
+            if context_n < 40:
+                skipped += 1
+                insufficient += 1
+                continue
+            context_wins = sum(count for value, count in context.items()
+                               if _digit_event(contract_type, value, digit))
+            context_ci = _wilson_interval(context_wins, context_n)
+            if context_ci is None or baseline_ci is None or context_ci[0] <= baseline_ci[1] + 0.02:
+                skipped += 1
+                no_edge += 1
+                continue
+            if _digit_event(contract_type, digits[index + expiry_ticks], digit):
+                wins += 1
+            else:
+                losses += 1
+        signals = wins + losses
+        folds.append({
+            "fold": fold_no, "training_ticks": train_end,
+            "test_ticks": test_end - train_end, "evaluation_windows": len(windows),
+            "qualified_signals": signals, "skipped_windows": skipped,
+            "wins": wins, "losses": losses,
+            "historical_rate_percent": round(100 * wins / signals, 2) if signals >= 100 else None,
+            "skip_reasons": {
+                "insufficient_training_context": insufficient,
+                "training_filter_found_no_edge": no_edge,
+            },
+        })
+        total_wins += wins
+        total_losses += losses
+        total_skipped += skipped
+        total_windows += len(windows)
+        total_insufficient += insufficient
+        total_no_edge += no_edge
+    signals = total_wins + total_losses
+    rate = total_wins / signals if signals else None
+    ci = _wilson_interval(total_wins, signals)
+    # The pooled baseline is the training-only baseline from the final fold.
+    final_train_end = boundaries[-2]
+    _, final_baseline = _digit_transition_counts(digits, expiry_ticks, final_train_end)
+    baseline_n = sum(final_baseline.values())
+    baseline_wins = sum(count for value, count in final_baseline.items()
+                         if _digit_event(contract_type, value, digit))
+    baseline_ci = _wilson_interval(baseline_wins, baseline_n)
+    repeated_edge = bool(signals >= 100 and ci and baseline_ci and ci[0] > baseline_ci[1] + 0.02)
+    return {
+        "method": "three expanding chronological folds (50/15/15/20); each fold trains only on earlier ticks",
+        "folds": folds, "evaluation_windows": total_windows,
+        "qualified_signals": signals, "skipped_windows": total_skipped,
+        "skip_reasons": {
+            "insufficient_training_context": total_insufficient,
+            "training_filter_found_no_edge": total_no_edge,
+        },
+        "wins": total_wins, "losses": total_losses,
+        "historical_win_rate_percent": round(100 * rate, 2) if rate is not None and signals >= 100 else None,
+        "confidence_interval_95_percent": [round(100 * x, 2) for x in ci] if ci and signals >= 100 else None,
+        "baseline_win_rate_percent": round(100 * baseline_wins / baseline_n, 2) if baseline_n else None,
+        "minimum_signals_for_display": 100,
+        "repeated_edge_candidate": repeated_edge,
+        "status": "REPEATED OUT-OF-SAMPLE CANDIDATE — NEEDS FURTHER VALIDATION" if repeated_edge else "NO REPEATED EDGE — NO TRADE",
+        "mode": "research_only",
+        "limitations": [
+            "These folds reuse one downloaded history and are not independent market sessions.",
+            "No payout, proposal price, execution, slippage, or expected value is included.",
+            "A repeated historical edge is not a future win probability or a trade recommendation.",
+        ],
+    }
+
 def analyze_digital_contract(symbol: str, raw_candles: Any, raw_ticks: Any,
                              contract_type: str, expiry_ticks: int = 5,
                              digit: int | None = None, barrier: float | None = None,
