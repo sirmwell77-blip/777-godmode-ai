@@ -11,7 +11,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import create_engine, text, inspect
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.research import analyze_candles, backtest_directional_proxy, analyze_digital_contract, backtest_digital_contract, backtest_digit_strategy, backtest_digit_walk_forward, backtest_higher_lower_strategy, backtest_digit_archive_sessions, backtest_digit_probability_validation
-from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history
+from app.paper_engine import evaluate_contract, session_stop_reason, payout_aware_result, backtest_bot_directional_baseline, payout_economics, summarize_payout_history, compare_strategy_histories
 from app.tick_archive import create_tick_archive_tables, save_tick_collection
 from app.tick_collector import run_public_tick_collector
 from app.research_readiness import assess_market_readiness
@@ -344,6 +344,25 @@ async def bot_payout_economics(bot_id: int, request: Request):
         "expiry_ticks":int(bot["expiry_ticks"]),"currency":bot["currency"],
         "source":"fresh Deriv proposal snapshot","execution_enabled":False,
         "live_trading_enabled":False,"mode":"read_only_research"})
+    return result
+
+
+@app.get("/api/research/strategy-comparison")
+def strategy_comparison(request: Request):
+    """Compare the user's strategies within matching market/expiry/currency cohorts."""
+    user=require_user(request)
+    with engine.connect() as connection:
+        rows=connection.execute(text("""SELECT b.id AS bot_id,b.name,b.market,b.contract,
+            b.expiry_ticks,b.currency,b.stake,r.ask_price,r.payout,r.net_profit,r.outcome
+            FROM strategy_bots b JOIN bot_paper_rounds r
+              ON r.bot_id=b.id AND r.user_id=b.user_id
+            WHERE b.user_id=:u AND r.user_id=:u
+              AND r.ask_price IS NOT NULL AND r.payout IS NOT NULL AND r.net_profit IS NOT NULL
+            ORDER BY r.created_at DESC,r.id DESC LIMIT 20000"""),
+            {"u":user["id"]}).mappings().all()
+    result=compare_strategy_histories([dict(row) for row in rows],minimum_sample=100)
+    result.update({"source":"stored proposal snapshots paired with completed paper outcomes",
+        "strategies_with_history":len({row["bot_id"] for row in rows})})
     return result
 
 
