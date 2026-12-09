@@ -25,7 +25,7 @@
 <div><label for="bot-take-profit">Session take-profit target (stake multiples)</label><input id="bot-take-profit" type="number" min="0.5" max="100" step="0.5" value="3" required></div>
 <div><label for="bot-max-rounds">Maximum consecutive rounds</label><input id="bot-max-rounds" type="number" min="1" max="100" value="5" required></div>
 <div id="digit-barrier-field"><label for="bot-digit">Digit barrier / target (0–9)</label><input id="bot-digit" type="number" min="0" max="9" value="5" required><p id="barrier-rule-status" class="muted">Required only for digit contracts.</p></div><div id="barrier-offset-field" hidden><label for="bot-barrier-offset">CALL / PUT / HIGHER / LOWER barrier offset (market price units)</label><input id="bot-barrier-offset" type="number" step="any" value="0"><p class="muted">Signed offset from entry quote. HIGHER/LOWER require a non-zero offset; CALL/PUT may use zero or a relative offset. A fresh Deriv proposal must accept it. Paper evaluation uses entry quote + offset as the threshold.</p></div>
-</div><label for="bot-rule">Entry rule / research notes</label><textarea id="bot-rule" rows="3" maxlength="500">Only consider a signal after contract-specific out-of-sample validation. Otherwise NO TRADE.</textarea><button class="btn" type="submit">Save strategy</button><button class="btn secondary" type="button" id="export">Export strategy JSON</button><button class="btn" type="button" id="export-xml">Export Deriv Bot XML</button><p class="muted">XML export currently supports the checked Digit Differs template on recognised Synthetic Indices. It exports one contract only; written entry rules and session risk limits remain notes, not executable controls.</p><button class="btn secondary" type="button" id="reset">Reset form</button></form><div id="form-status" class="status" role="status"></div></section>
+</div><label for="bot-rule">Entry rule / research notes</label><textarea id="bot-rule" rows="3" maxlength="500">Only consider a signal after contract-specific out-of-sample validation. Otherwise NO TRADE.</textarea><button class="btn" type="submit">Save strategy</button><button class="btn secondary" type="button" id="export">Export strategy JSON</button><button class="btn" type="button" id="export-xml">Export Deriv Bot XML</button><p class="muted">XML export supports Digit Over, Digit Under, Matches and Differs on recognised Synthetic Indices. It creates a single-contract Deriv Bot template; written entry rules and 777 session risk limits are not encoded.</p><button class="btn secondary" type="button" id="reset">Reset form</button></form><div id="form-status" class="status" role="status"></div></section>
 <section class="bot-card"><h2>3. Your saved strategies</h2><p class="muted">Saved privately to your signed-in 777 account.</p><div id="bot-list" class="bot-list">Loading saved strategies…</div><div id="list-status" class="status" role="status"></div></section>
 <section class="bot-card"><h2>4. Archived market captures</h2><p class="muted">Each successful historical backtest saves its Deriv tick capture with market, timestamp range, quote precision and a SHA-256 integrity fingerprint. Overlapping captures are retained separately and are not automatically treated as independent sessions.</p><button class="btn secondary" type="button" id="refresh-archive">Refresh archive</button><div id="archive-list" class="bot-list">Loading archived captures…</div></section>
 <section class="bot-card"><h2>5. Market-data quality &amp; research readiness</h2><p class="muted">Checks archive coverage, overlapping captures, quote precision, duplicate rows, timestamp gaps and collector freshness. A green status means the data may proceed to further research checks; it is not a prediction or proof of an edge.</p><button class="btn secondary" type="button" id="refresh-readiness">Refresh readiness</button><div id="readiness-summary" class="status" role="status">Checking archived market data…</div><div id="readiness-list" class="bot-list"></div></section>
@@ -165,9 +165,20 @@ $("reset").addEventListener("click",()=>{HTMLFormElement.prototype.reset.call($(
 function xmlEscape(value){return String(value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/\x27/g,"&apos;")}
 function blockId(){return "g"+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("")}
 function derivXml(data){
- if(data.contract!=="DIGITDIFF")throw Error("XML export is currently enabled only for Digit Differs (the block structure has been checked against a Deriv Bot XML example). Other contract templates are not yet verified.");
+ const digitContracts={
+  DIGITOVER:{tradeType:"overunder",type:"both",purchase:"DIGITOVER",label:"Digit Over"},
+  DIGITUNDER:{tradeType:"overunder",type:"both",purchase:"DIGITUNDER",label:"Digit Under"},
+  DIGITMATCH:{tradeType:"matchesdiffers",type:"DIGITMATCH",purchase:"DIGITMATCH",label:"Digit Matches"},
+  DIGITDIFF:{tradeType:"matchesdiffers",type:"DIGITDIFF",purchase:"DIGITDIFF",label:"Digit Differs"}
+ };
+ const selected=digitContracts[data.contract];
+ if(!selected)throw Error("This first Deriv Bot generator release supports Digit Over, Digit Under, Matches and Differs only. Choose one of those contracts.");
  if(!/^([A-Z0-9_]{2,24})$/.test(data.market))throw Error("Invalid market symbol.");
- if(!(/^(R_\d+|1HZ\d+V|BOOM\d+|CRASH\d+|JD\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
+ if(!(/^(R_\\d+|1HZ\\d+V|BOOM\\d+|CRASH\\d+|JD\\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
+ if(!Number.isInteger(Number(data.expiry_ticks))||data.expiry_ticks<1||data.expiry_ticks>1000)throw Error("Deriv Bot digit contracts require a tick duration from 1 to 1000.");
+ if(!Number.isFinite(Number(data.stake))||data.stake<=0)throw Error("Enter a valid positive stake.");
+ if(!Number.isInteger(Number(data.digit))||data.digit<0||data.digit>9)throw Error("Digit prediction must be an integer from 0 to 9.");
+ if(!["USD","EUR","GBP","AUD"].includes(data.currency))throw Error("Unsupported currency.");
  const rootId=blockId(),optId=blockId(),durId=blockId(),amtId=blockId(),predId=blockId(),buyId=blockId(),durShadow=blockId(),amtShadow=blockId(),predShadow=blockId();
  const xml=`<?xml version="1.0" encoding="UTF-8"?>
 <xml xmlns="http://www.w3.org/1999/xhtml" collection="false">
@@ -176,8 +187,8 @@ function derivXml(data){
     <field name="SUBMARKET_LIST">random_index</field>
     <field name="SYMBOL_LIST">${xmlEscape(data.market)}</field>
     <field name="TRADETYPECAT_LIST">digits</field>
-    <field name="TRADETYPE_LIST">matchesdiffers</field>
-    <field name="TYPE_LIST">DIGITDIFF</field>
+    <field name="TRADETYPE_LIST">${selected.tradeType}</field>
+    <field name="TYPE_LIST">${selected.type}</field>
     <field name="CANDLEINTERVAL_LIST">60</field>
     <field name="TIME_MACHINE_ENABLED">FALSE</field>
     <field name="RESTARTONERROR">FALSE</field>
@@ -188,23 +199,23 @@ function derivXml(data){
         <field name="BARRIEROFFSETTYPE_LIST">+</field>
         <field name="SECONDBARRIEROFFSETTYPE_LIST">-</field>
         <value name="DURATION">
-          <shadow type="math_number" id="${durShadow}"><field name="NUM">${data.expiry_ticks}</field></shadow>
-          <block type="math_number" id="${durId}"><field name="NUM">${data.expiry_ticks}</field></block>
+          <shadow type="math_number" id="${durShadow}"><field name="NUM">${Number(data.expiry_ticks)}</field></shadow>
+          <block type="math_number" id="${durId}"><field name="NUM">${Number(data.expiry_ticks)}</field></block>
         </value>
         <value name="AMOUNT">
-          <shadow type="math_number" id="${amtShadow}"><field name="NUM">${data.stake}</field></shadow>
-          <block type="math_number" id="${amtId}"><field name="NUM">${data.stake}</field></block>
+          <shadow type="math_number" id="${amtShadow}"><field name="NUM">${Number(data.stake)}</field></shadow>
+          <block type="math_number" id="${amtId}"><field name="NUM">${Number(data.stake)}</field></block>
         </value>
         <value name="PREDICTION">
-          <shadow type="math_number" id="${predShadow}"><field name="NUM">${data.digit}</field></shadow>
-          <block type="math_number" id="${predId}"><field name="NUM">${data.digit}</field></block>
+          <shadow type="math_number" id="${predShadow}"><field name="NUM">${Number(data.digit)}</field></shadow>
+          <block type="math_number" id="${predId}"><field name="NUM">${Number(data.digit)}</field></block>
         </value>
       </block>
     </statement>
   </block>
   <block type="before_purchase" id="${buyId}" x="0" y="260">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="purchase" id="${blockId()}"><field name="PURCHASE_LIST">DIGITDIFF</field></block>
+      <block type="purchase" id="${blockId()}"><field name="PURCHASE_LIST">${selected.purchase}</field></block>
     </statement>
   </block>
 </xml>`;
@@ -212,7 +223,7 @@ function derivXml(data){
  if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="xml")throw Error("Generated XML failed its local format check.");
  return xml;
 }
-$("export-xml").addEventListener("click",()=>{try{const data=payload();data.currency=$("bot-currency").value;const xml=derivXml(data);const blob=new Blob([xml],{type:"text/xml;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"777-strategy")+".xml";a.click();URL.revokeObjectURL(a.href);status("form-status","Deriv Bot XML exported and checked as well-formed. This is a single-contract Digit Differs template: your written entry rule and session stop limits are not encoded, and it does not loop or auto-run. Import into Deriv Bot and inspect/test in demo before any use.");}catch(e){status("form-status",e.message)}});
+$("export-xml").addEventListener("click",()=>{try{const data=payload();data.currency=$("bot-currency").value;const xml=derivXml(data);const blob=new Blob([xml],{type:"text/xml;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"777-strategy")+".xml";a.click();URL.revokeObjectURL(a.href);status("form-status","Deriv Bot XML exported and checked as well-formed for "+data.contract+" on "+data.market+". This is a one-contract template: it does not include predictive entry logic, loss limits or take-profit controls. Import into Deriv Bot, select a DEMO account, inspect the blocks and test manually. Never run this file on a real account.");}catch(e){status("form-status",e.message)}});
 $("export").addEventListener("click",()=>{const data=payload();const blob=new Blob([JSON.stringify({format:"777-godmode-strategy-v1",strategy:data,execution_enabled:false},null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"strategy")+".json";a.click();URL.revokeObjectURL(a.href);status("form-status","Research configuration exported. It is not an executable Deriv Bot XML file.")});
 loadDerivMarkets().then(()=>loadDerivContracts()).catch(()=>{});
 $("bot-market").addEventListener("change",()=>loadDerivContracts().catch(()=>{}));
