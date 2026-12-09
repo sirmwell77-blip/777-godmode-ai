@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Community Practice Bot · 777 GODMODE AI</title><link rel="stylesheet" href="/static/style.css">
+<style>
+:root{color-scheme:dark}body{background:#080e1c;color:#eef2ff}.wrap{max-width:1100px;margin:auto;padding:18px}.card{background:#111c31;border:1px solid #334563;border-radius:15px;padding:18px;margin:14px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.card label{display:block;color:#b8c5df;margin:10px 0 5px;font-weight:700}.card input,.card select{width:100%;padding:11px;background:#091326;color:white;border:1px solid #435574;border-radius:8px}.btn{padding:12px 16px;border:0;border-radius:9px;background:#e8c35c;color:#111827;font-weight:900;margin:5px;cursor:pointer}.btn.secondary{background:#293b5b;color:white;border:1px solid #536889}.metric{font-size:1.55rem;font-weight:900}.muted{color:#9eacc8}.pill{display:inline-block;background:#263b5b;padding:5px 9px;border-radius:20px;font-size:.8rem}.good{color:#73d6a4}.bad{color:#ff9d9d}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;overflow:auto;background:#091326;padding:12px;border-radius:9px}.warning{border-left:4px solid #e8c35c;padding:10px;background:#282315;color:#f7e9b9}button:disabled{opacity:.5}
+</style></head><body><main class="wrap">
+<p><a href="/dashboard" style="color:#f1cf6e">← Back to Bot Studio</a></p>
+<div class="pill">777 GODMODE AI · COMMUNITY PRACTICE</div><h1>Community Practice Bot</h1>
+<p class="muted">A real-time public-tick simulator for learning, testing rules and comparing paper outcomes.</p>
+<div class="warning"><b>Practice mode only.</b> Uses public Deriv ticks, creates virtual entries and settles them from later ticks. No Deriv account token, proposal, purchase or real-money order is used. Results are historical observations, not a forecast or proof of an edge.</div>
+<section class="card"><h2>1 · Configure your bot</h2><div class="grid">
+<div><label>Market</label><select id="market"><option>1HZ100V</option><option>1HZ75V</option><option>1HZ50V</option><option>R_100</option><option>R_75</option><option>R_50</option><option>1HZ10V</option><option>1HZ25V</option></select></div>
+<div><label>Contract exercise</label><select id="contract"><option value="DIGITOVER">Digit Over</option><option value="DIGITUNDER">Digit Under</option><option value="DIGITMATCH">Digit Matches</option><option value="DIGITDIFF">Digit Differs</option></select></div>
+<div><label>Prediction digit / barrier (0–9)</label><input id="digit" type="number" min="0" max="9" value="5"></div>
+<div><label>Expiry (ticks)</label><input id="expiry" type="number" min="1" max="20" value="1"></div>
+<div><label>Signal rule</label><select id="rule"><option value="baseline">Every eligible tick (baseline)</option><option value="repeat">Last digit repeated on previous tick</option><option value="notrepeat">Last digit differs from previous tick</option><option value="highcluster">At least 3 of last 5 digits are 5–9</option><option value="lowcluster">At least 3 of last 5 digits are 0–4</option></select></div>
+<div><label>Virtual stake (points)</label><input id="stake" type="number" min="1" max="1000" value="10"></div>
+</div><p class="muted">Signal rules are transparent filters, not validated predictors. The baseline option is useful for measuring the market's observed hit rate.</p>
+<button class="btn" id="start">Start bot</button><button class="btn secondary" id="stop" disabled>Stop bot</button><button class="btn secondary" id="reset">Reset session</button><p id="status" role="status">Disconnected · ready</p></section>
+<section class="card"><h2>2 · Live monitor</h2><div class="grid">
+<div><div class="muted">Latest quote</div><div class="metric" id="quote">—</div></div><div><div class="muted">Last digit</div><div class="metric" id="lastdigit">—</div></div><div><div class="muted">Ticks received</div><div class="metric" id="ticks">0</div></div><div><div class="muted">Pending virtual rounds</div><div class="metric" id="pending">0</div></div>
+</div><p id="feed" class="muted">Public feed has not started.</p></section>
+<section class="card"><h2>3 · Paper performance</h2><div class="grid">
+<div><div class="muted">Settled rounds</div><div class="metric" id="rounds">0</div></div><div><div class="muted">Wins / losses</div><div class="metric" id="wl">0 / 0</div></div><div><div class="muted">Observed hit rate</div><div class="metric" id="rate">—</div></div><div><div class="muted">Virtual points</div><div class="metric" id="balance">0</div></div>
+</div><p class="muted" id="caveat">No rounds settled yet. No payout or profit estimate is applied; virtual points simply score wins and losses equally.</p></section>
+<section class="card"><h2>4 · Recent activity</h2><pre id="history">Waiting for first tick…</pre></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let ws=null,subId=null,running=false,buffer=[],pending=[],rounds=[],wins=0,losses=0,balance=0,tickCount=0,lastQuote=null;
+const uri="wss://api.derivws.com/trading/v1/options/ws/public";
+function digitOf(quote,pip){const s=Number(quote).toFixed(Math.max(0,Math.min(10,Number(pip)||2)));return Number(s.replace(".","").slice(-1));}
+function say(s){$("status").textContent=s}
+function paint(){ $("ticks").textContent=tickCount;$("pending").textContent=pending.length;$("rounds").textContent=rounds.length;$("wl").textContent=wins+" / "+losses;$("rate").textContent=rounds.length?(100*wins/rounds.length).toFixed(1)+"%":"—";$("balance").textContent=balance.toFixed(0);$("history").textContent=rounds.slice(-18).reverse().map(x=>"#"+x.n+" "+(x.win?"WIN":"LOSS")+" · "+x.contract+" "+x.digit+" · "+x.entry+" → "+x.exit+" · "+x.reason).join("\n")||"No settled rounds yet."; }
+function eligible(d){const rule=$("rule").value;if(rule==="baseline")return true;if(rule==="repeat")return buffer.length>0&&d===buffer[buffer.length-1];if(rule==="notrepeat")return buffer.length>0&&d!==buffer[buffer.length-1];const recent=buffer.slice(-4).concat(d);if(recent.length<5)return false;const high=recent.filter(x=>x>=5).length;return rule==="highcluster"?high>=3:recent.length-high>=3;}
+function isWin(d){const c=$("contract").value,b=Number($("digit").value);return c==="DIGITOVER"?d>b:c==="DIGITUNDER"?d<b:c==="DIGITMATCH"?d===b:d!==b;}
+function settle(d,quote,epoch){const keep=[];for(const p of pending){p.left--;if(p.left<=0){const win=isWin(d);if(win){wins++;balance+=Number($("stake").value)}else{losses++;balance-=Number($("stake").value)}rounds.push({n:rounds.length+1,win,contract:$("contract").value,digit:$("digit").value,entry:p.entry,exit:quote,reason:"expiry "+$("expiry").value+" tick(s)"});}else keep.push(p);}pending=keep;}
+function onTick(t){const quote=String(t.quote),epoch=Number(t.epoch),pip=t.pip_size??2,d=digitOf(quote,pip);lastQuote=quote;tickCount++;$("quote").textContent=quote;$("lastdigit").textContent=d;$("feed").textContent="LIVE PUBLIC TICKS · "+$("market").value+" · "+new Date(epoch*1000).toLocaleTimeString()+" · no account token";settle(d,quote,epoch);if(eligible(d)&&pending.length===0){pending.push({entry:quote,epoch,left:Math.max(1,Number($("expiry").value)||1)});}buffer.push(d);if(buffer.length>100)buffer.shift();paint();}
+function stop(){running=false;if(ws){try{if(subId)ws.send(JSON.stringify({forget:subId}));ws.close();}catch(e){}ws=null;}subId=null;$("start").disabled=false;$("stop").disabled=true;say("Stopped · public feed disconnected");}
+$("start").onclick=()=>{if(running)return;running=true;$("start").disabled=true;$("stop").disabled=false;say("Connecting to Deriv public tick feed…");try{ws=new WebSocket(uri);ws.onopen=()=>{ws.send(JSON.stringify({ticks:$("market").value,subscribe:1}));say("Connected · subscribing to "+$("market").value);};ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(_){return}if(m.error){say("Feed error: "+m.error.message);stop();return}if(m.subscription?.id)subId=m.subscription.id;if(m.tick)onTick(m.tick);};ws.onerror=()=>say("WebSocket error · check network access to Deriv public feed");ws.onclose=()=>{if(running){running=false;$("start").disabled=false;$("stop").disabled=true;say("Feed closed · press Start bot to reconnect");}};}catch(e){stop();say("Could not open public feed: "+e.message);}};
+$("stop").onclick=stop;
+$("reset").onclick=()=>{stop();buffer=[];pending=[];rounds=[];wins=0;losses=0;balance=0;tickCount=0;lastQuote=null;$("quote").textContent="—";$("lastdigit").textContent="—";$("feed").textContent="Public feed has not started.";paint();say("Session reset · ready");};
+$("market").onchange=()=>{if(running){stop();say("Market changed · restart bot to subscribe to "+$("market").value);}};
+paint();
+</script></body></html>
