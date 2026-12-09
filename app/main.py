@@ -610,6 +610,36 @@ async def bot_configuration_check(bot_id: int, request: Request):
         }
 
 
+@app.get("/api/bots/{bot_id}/deriv-bot-decision")
+def deriv_bot_export_decision(bot_id: int, request: Request):
+    """Return the server-side fail-closed research decision for Deriv Bot XML export."""
+    user = require_user(request)
+    with engine.connect() as connection:
+        bot = connection.execute(text("""SELECT id,name,market,contract,expiry_ticks,expiry_unit,
+          barrier_offset,stake,currency,digit FROM strategy_bots
+          WHERE id=:b AND user_id=:u"""), {"b":bot_id,"u":user["id"]}).mappings().first()
+    if not bot:
+        raise HTTPException(404, "Saved strategy not found.")
+    gate = paper_entry_gate()
+    config = {
+        "strategy_id": int(bot["id"]), "name": bot["name"], "market": bot["market"],
+        "contract": bot["contract"], "expiry_value": int(bot["expiry_ticks"]),
+        "expiry_unit": bot.get("expiry_unit") or "t",
+        "barrier_offset": float(bot.get("barrier_offset") or 0),
+        "stake": float(bot["stake"]), "currency": bot["currency"], "digit": int(bot["digit"])
+    }
+    # This engine has no validated executable entry-rule evaluator. Do not let
+    # a historical research candidate, proposal quote, or XML export bypass it.
+    return {
+        "strategy_id": bot_id, "configuration": config,
+        "signal": "NO TRADE", "validated": False,
+        "configuration_match": False, "execution_permission": False,
+        "status": gate["status"], "reason": gate["reason"],
+        "purchase_authorized": False, "execution_enabled": False,
+        "live_trading_enabled": False
+    }
+
+
 @app.post("/api/bots/{bot_id}/payout-economics")
 async def bot_payout_economics(bot_id: int, request: Request):
     """Fetch a fresh read-only proposal and show its break-even hurdle."""
