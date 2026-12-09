@@ -3,7 +3,11 @@
 <style>
 :root{color-scheme:dark}body{background:#080e1c;color:#eef2ff}.bot-wrap{max-width:1120px;margin:auto;padding:22px}.bot-hero,.bot-card{background:#111c31;border:1px solid #334563;border-radius:16px;padding:20px;margin:16px 0}.bot-hero{background:linear-gradient(120deg,#17294a,#111827)}.eyebrow{color:#e8c35c;font-weight:800;letter-spacing:.12em;font-size:.76rem}.bot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}.bot-card h2,.bot-card h3{margin-top:0}.bot-card label{display:block;color:#b8c5df;font-weight:700;margin:12px 0 6px}.bot-card input,.bot-card select,.bot-card textarea{width:100%;padding:12px;border:1px solid #435574;border-radius:9px;background:#091326;color:#fff}.btn{border:0;border-radius:9px;padding:12px 16px;background:#e8c35c;color:#111827;font-weight:900;cursor:pointer;margin:6px 6px 0 0}.btn.secondary{background:#293b5b;color:#fff;border:1px solid #536889}.bot-list{display:grid;gap:10px}.bot-item{padding:14px;border:1px solid #405372;border-radius:11px;background:#0c172a}.pill{display:inline-block;padding:4px 8px;border-radius:20px;background:#263b5b;color:#cfe0ff;font-size:.78rem}.warning{border-left:4px solid #e8c35c;padding:10px 14px;background:#282315;color:#f7e9b9}.muted{color:#9eacc8}.status{min-height:26px;color:#e8c35c}.topnav{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}.topnav a{color:#f1cf6e}
 </style></head><body><main class="bot-wrap">
-<div class="topnav"><span class="pill">777 GODMODE AI · UNIFIED DERIV STUDIO</span><span class="pill">PAPER / RESEARCH ONLY · LIVE ORDERS OFF</span></div>
+<div class="topnav"><span class="pill">777 GODMODE AI · UNIFIED DERIV STUDIO</span><span class="pill">PAPER / RESEARCH ONLY · LIVE ORDERS OFF</span></div><section id="system-health" class="bot-card" role="status" aria-live="polite" style="padding:12px 16px;margin:10px 0">
+<strong id="system-health-title">SYSTEM CHECK · CONNECTING</strong>
+<span id="system-health-detail" class="muted">Checking the Studio server and database…</span>
+<button class="btn secondary" id="system-health-retry" type="button">Retry connection check</button>
+</section>
 <section class="bot-hero"><div class="eyebrow">777 GODMODE AI · STRATEGY LAB</div><h1>Bot Studio</h1><p>One workspace for Deriv market monitoring, public tick collection, strategy research, chronological validation and paper-only evaluation. The previous standalone bot workspace has been retired from navigation.</p><div class="warning"><b>Safety:</b> Paper runner combines public Deriv ticks with a fresh proposal snapshot (ask price and payout) to estimate hypothetical net results. It never buys contracts; proposal prices can change. Entry-rule notes are not interpreted as executable signals.</div></section>
 <section class="bot-card"><h2>1. Start with a strategy</h2><div class="bot-grid">
 <div><h3>Rise / Fall trend</h3><p class="muted">A directional template using moving-average alignment and momentum. Requires a separate tick/candle backtest.</p><button class="btn secondary" data-template="trend">Use template</button></div>
@@ -29,7 +33,39 @@
 <section class="bot-card"><h2>7. Build roadmap</h2><div class="bot-grid"><div><span class="pill">Stage 1 · This release</span><h3>Strategy builder</h3><p class="muted">Templates, risk settings, private saving and JSON/XML export.</p></div><div><span class="pill">Stage 2 · Initial backtest available</span><h3>Verified backtesting</h3><p class="muted">Fetches up to 5,000 public Deriv ticks and runs a chronological 70/30 holdout replay. Digit contracts use the conditional transition test; CALL/PUT report a historical baseline only. No future win rate is claimed.</p></div><div><span class="pill">Stage 3</span><h3>Paper session controls</h3><p class="muted">Consumes public ticks, records expiry outcomes, and stops at configured R-unit or round limits. Payout-aware proposal snapshots estimate hypothetical net results; no buy request is sent. A restarted feed discards any unfinished paper round.</p></div><div><span class="pill">Stage 4 · Research gate</span><h3>Independent forward validation</h3><p class="muted">Only consider a strategy for further demo research after repeatable out-of-sample evidence. This product remains research-first; live order execution is not part of this build.</p></div></div></section>
 <footer class="muted">777 GODMODE AI · Research tools only · No profit guarantee · Live execution disabled</footer>
 </main><script>
-const $=id=>document.getElementById(id);let saved=[];let editingBotId=null;
+/* Convert browser-level network failures into a useful, consistent Studio message. */
+const studioNativeFetch=window.fetch.bind(window);
+window.fetch=async(...args)=>{
+ try{return await studioNativeFetch(...args)}
+ catch(error){
+  if(error instanceof TypeError)throw new Error("Cannot reach the 777 GODMODE AI server. Check your connection, then use Retry connection check. No research request was confirmed.");
+  throw error;
+ }
+};
+const $=id=>document.getElementById(id);
+const healthPanel=document.getElementById("system-health"),healthTitle=document.getElementById("system-health-title"),healthDetail=document.getElementById("system-health-detail"),healthRetry=document.getElementById("system-health-retry");
+async function checkStudioHealth(){
+ if(!healthPanel)return;
+ healthRetry.disabled=true;healthTitle.textContent="SYSTEM CHECK · CHECKING";healthDetail.textContent="Testing app response and database readiness…";
+ try{
+  const response=await studioNativeFetch("/api/health",{credentials:"same-origin",cache:"no-store",headers:{"Accept":"application/json"}});
+  let data={};try{data=await response.json()}catch(_){}
+  if(!response.ok||data.status!=="ok"){
+   healthPanel.style.borderColor="#a65b55";healthTitle.textContent="SYSTEM CHECK · "+(data.status==="degraded"?"DATABASE UNAVAILABLE":"SERVER ERROR");
+   healthDetail.textContent="Studio server responded, but readiness is not healthy ("+response.status+"). Your saved strategies and archives have not been changed. Retry in a moment.";
+   return;
+  }
+  healthPanel.style.borderColor="#3c8068";healthTitle.textContent="SYSTEM CHECK · SERVER + DATABASE ONLINE";
+  healthDetail.textContent="API ready · database "+data.database+" · checked "+new Date(data.checked_at).toLocaleTimeString()+" · research mode · live orders OFF. This check does not test Deriv connectivity.";
+ }catch(error){
+  healthPanel.style.borderColor="#a65b55";healthTitle.textContent="SYSTEM CHECK · SERVER UNREACHABLE";
+  healthDetail.textContent=error.message||"Could not reach the Studio server. Check your connection and retry.";
+ }finally{healthRetry.disabled=false}
+}
+healthRetry?.addEventListener("click",checkStudioHealth);
+checkStudioHealth();
+setInterval(checkStudioHealth,30000);
+let saved=[];let editingBotId=null;
 const templates={
  trend:{contract:"CALL",rule:"Paper baseline only: evaluate whether expiry quote finishes above entry. Entry notes are not interpreted by the runner; validate a signal separately."},
  digit:{contract:"DIGITOVER",rule:"Evaluate the selected digit condition against a chronological training/holdout sample. Never forecast from raw frequency alone."},
