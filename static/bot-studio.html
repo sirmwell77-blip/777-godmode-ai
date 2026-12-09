@@ -174,7 +174,7 @@ function derivXml(data){
  const selected=digitContracts[data.contract];
  if(!selected)throw Error("This first Deriv Bot generator release supports Digit Over, Digit Under, Matches and Differs only. Choose one of those contracts.");
  if(!/^([A-Z0-9_]{2,24})$/.test(data.market))throw Error("Invalid market symbol.");
- if(!(/^(R_\\d+|1HZ\\d+V|BOOM\\d+|CRASH\\d+|JD\\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
+ if(!(/^(R_\d+|1HZ\d+V|BOOM\d+|CRASH\d+|JD\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
  if(!Number.isInteger(Number(data.expiry_ticks))||data.expiry_ticks<1||data.expiry_ticks>1000)throw Error("Deriv Bot digit contracts require a tick duration from 1 to 1000.");
  if(!Number.isFinite(Number(data.stake))||data.stake<=0)throw Error("Enter a valid positive stake.");
  if(!Number.isInteger(Number(data.digit))||data.digit<0||data.digit>9)throw Error("Digit prediction must be an integer from 0 to 9.");
