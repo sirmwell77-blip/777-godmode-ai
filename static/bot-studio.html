@@ -164,66 +164,54 @@ document.querySelectorAll("[data-template]").forEach(b=>b.addEventListener("clic
 $("reset").addEventListener("click",()=>{HTMLFormElement.prototype.reset.call($("bot-form"));editingBotId=null;status("form-status","Form reset. New strategy mode.")});
 function xmlEscape(value){return String(value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/\x27/g,"&apos;")}
 function blockId(){return "g"+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("")}
-function derivXml(data){
- const digitContracts={
-  DIGITOVER:{tradeType:"overunder",type:"both",purchase:"DIGITOVER",label:"Digit Over"},
-  DIGITUNDER:{tradeType:"overunder",type:"both",purchase:"DIGITUNDER",label:"Digit Under"},
-  DIGITMATCH:{tradeType:"matchesdiffers",type:"DIGITMATCH",purchase:"DIGITMATCH",label:"Digit Matches"},
-  DIGITDIFF:{tradeType:"matchesdiffers",type:"DIGITDIFF",purchase:"DIGITDIFF",label:"Digit Differs"}
- };
+function derivXml(data,decision={signal:"NO TRADE",validated:false,reason:"No contract-specific validated signal is currently available from the research engine."}){
+ const digitContracts={DIGITOVER:{tradeType:"overunder",purchase:"DIGITOVER"},DIGITUNDER:{tradeType:"overunder",purchase:"DIGITUNDER"},DIGITMATCH:{tradeType:"matchesdiffers",purchase:"DIGITMATCH"},DIGITDIFF:{tradeType:"matchesdiffers",purchase:"DIGITDIFF"}};
  const selected=digitContracts[data.contract];
- if(!selected)throw Error("This first Deriv Bot generator release supports Digit Over, Digit Under, Matches and Differs only. Choose one of those contracts.");
- if(!/^([A-Z0-9_]{2,24})$/.test(data.market))throw Error("Invalid market symbol.");
- if(!(/^(R_\d+|1HZ\d+V|BOOM\d+|CRASH\d+|JD\d+)$/).test(data.market))throw Error("This XML template currently supports recognised Synthetic Indices symbols only.");
- if(!Number.isInteger(Number(data.expiry_ticks))||data.expiry_ticks<1||data.expiry_ticks>1000)throw Error("Deriv Bot digit contracts require a tick duration from 1 to 1000.");
- if(!Number.isFinite(Number(data.stake))||data.stake<=0)throw Error("Enter a valid positive stake.");
- if(!Number.isInteger(Number(data.digit))||data.digit<0||data.digit>9)throw Error("Digit prediction must be an integer from 0 to 9.");
- if(!["USD","EUR","GBP","AUD"].includes(data.currency))throw Error("Unsupported currency.");
- const rootId=blockId(),optId=blockId(),durId=blockId(),amtId=blockId(),predId=blockId(),buyId=blockId(),durShadow=blockId(),amtShadow=blockId(),predShadow=blockId();
+ if(!selected)throw Error("The Deriv XML generator currently supports Digit Over, Under, Matches and Differs only.");
+ if(!/^(R_\\d+|1HZ\\d+V|BOOM\\d+|CRASH\\d+|JD\\d+)$/.test(data.market))throw Error("Choose a recognised Synthetic Index.");
+ if(!Number.isInteger(Number(data.expiry_ticks))||Number(data.expiry_ticks)<1||Number(data.expiry_ticks)>1000)throw Error("Digit expiry must be 1–1000 ticks.");
+ if(!Number.isFinite(Number(data.stake))||Number(data.stake)<=0)throw Error("Enter a valid positive stake.");
+ if(!Number.isInteger(Number(data.digit))||Number(data.digit)<0||Number(data.digit)>9)throw Error("Prediction digit must be 0–9.");
+ if(!["USD","EUR","GBP","AUD"].includes(data.currency))throw Error("Unsupported account currency.");
+ // Fail closed: archive candidates are not validated signals and cannot authorize a purchase.
+ const mayPurchase=decision&&decision.signal==="VALIDATED"&&decision.validated===true&&decision.configuration_match===true&&decision.execution_permission===true;
+ const ids=Array.from({length:12},()=>blockId());
  const xml=`<?xml version="1.0" encoding="UTF-8"?>
-<xml xmlns="http://www.w3.org/1999/xhtml" collection="false">
-  <block type="trade" id="${rootId}" x="0" y="0">
-    <field name="MARKET_LIST">synthetic_index</field>
-    <field name="SUBMARKET_LIST">random_index</field>
-    <field name="SYMBOL_LIST">${xmlEscape(data.market)}</field>
-    <field name="TRADETYPECAT_LIST">digits</field>
-    <field name="TRADETYPE_LIST">${selected.tradeType}</field>
-    <field name="TYPE_LIST">${selected.type}</field>
-    <field name="CANDLEINTERVAL_LIST">60</field>
-    <field name="TIME_MACHINE_ENABLED">FALSE</field>
-    <field name="RESTARTONERROR">FALSE</field>
-    <statement name="SUBMARKET">
-      <block type="tradeOptions" id="${optId}">
-        <field name="DURATIONTYPE_LIST">t</field>
-        <field name="CURRENCY_LIST">${xmlEscape(data.currency)}</field>
-        <field name="BARRIEROFFSETTYPE_LIST">+</field>
-        <field name="SECONDBARRIEROFFSETTYPE_LIST">-</field>
-        <value name="DURATION">
-          <shadow type="math_number" id="${durShadow}"><field name="NUM">${Number(data.expiry_ticks)}</field></shadow>
-          <block type="math_number" id="${durId}"><field name="NUM">${Number(data.expiry_ticks)}</field></block>
-        </value>
-        <value name="AMOUNT">
-          <shadow type="math_number" id="${amtShadow}"><field name="NUM">${Number(data.stake)}</field></shadow>
-          <block type="math_number" id="${amtId}"><field name="NUM">${Number(data.stake)}</field></block>
-        </value>
-        <value name="PREDICTION">
-          <shadow type="math_number" id="${predShadow}"><field name="NUM">${Number(data.digit)}</field></shadow>
-          <block type="math_number" id="${predId}"><field name="NUM">${Number(data.digit)}</field></block>
-        </value>
-      </block>
-    </statement>
-  </block>
-  <block type="before_purchase" id="${buyId}" x="0" y="260">
-    <statement name="BEFOREPURCHASE_STACK">
-      <block type="purchase" id="${blockId()}"><field name="PURCHASE_LIST">${selected.purchase}</field></block>
-    </statement>
-  </block>
+<xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
+ <block type="trade_definition" id="${ids[0]}" x="0" y="0">
+  <statement name="TRADE_OPTIONS">
+   <block type="trade_definition_market" id="${ids[1]}" deletable="false" movable="false">
+    <field name="MARKET_LIST">synthetic_index</field><field name="SUBMARKET_LIST">random_index</field><field name="SYMBOL_LIST">${xmlEscape(data.market)}</field>
+    <next><block type="trade_definition_tradetype" id="${ids[2]}" deletable="false" movable="false">
+     <field name="TRADETYPECAT_LIST">digits</field><field name="TRADETYPE_LIST">${selected.tradeType}</field>
+     <next><block type="trade_definition_contracttype" id="${ids[3]}" deletable="false" movable="false"><field name="TYPE_LIST">both</field>
+      <next><block type="trade_definition_candleinterval" id="${ids[4]}" deletable="false" movable="false"><field name="CANDLEINTERVAL_LIST">60</field>
+       <next><block type="trade_definition_restartbuysell" id="${ids[5]}" deletable="false" movable="false"><field name="TIME_MACHINE_ENABLED">FALSE</field>
+        <next><block type="trade_definition_restartonerror" id="${ids[6]}" deletable="false" movable="false"><field name="RESTARTONERROR">FALSE</field></block></next>
+       </block></next>
+      </block></next>
+     </block></next>
+    </block></next>
+   </block>
+  </statement>
+  <statement name="SUBMARKET">
+   <block type="trade_definition_tradeoptions" id="${ids[7]}">
+    <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="true"></mutation>
+    <field name="DURATIONTYPE_LIST">t</field><field name="CURRENCY_LIST">${xmlEscape(data.currency)}</field>
+    <value name="DURATION"><shadow type="math_number" id="${ids[8]}"><field name="NUM">${Number(data.expiry_ticks)}</field></shadow></value>
+    <value name="AMOUNT"><shadow type="math_number" id="${ids[9]}"><field name="NUM">${Number(data.stake)}</field></shadow></value>
+    <value name="PREDICTION"><shadow type="math_number" id="${ids[10]}"><field name="NUM">${Number(data.digit)}</field></shadow></value>
+   </block>
+  </statement>
+ </block>
+ ${mayPurchase?`<block type="before_purchase" id="${ids[11]}" x="0" y="620"><statement name="BEFOREPURCHASE_STACK"><block type="purchase" id="${blockId()}"><field name="PURCHASE_LIST">${selected.purchase}</field></block></statement></block>`:""}
 </xml>`;
  const doc=new DOMParser().parseFromString(xml,"application/xml");
- if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="xml")throw Error("Generated XML failed its local format check.");
+ if(doc.querySelector("parsererror")||doc.documentElement.tagName!=="xml")throw Error("Generated Blockly XML failed its XML parser check.");
+ if(!mayPurchase&&doc.querySelector('block[type="purchase"]'))throw Error("Safety check failed: NO TRADE XML must not contain a purchase block.");
  return xml;
 }
-$("export-xml").addEventListener("click",()=>{try{const data=payload();data.currency=$("bot-currency").value;const xml=derivXml(data);const blob=new Blob([xml],{type:"text/xml;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"777-strategy")+".xml";a.click();URL.revokeObjectURL(a.href);status("form-status","Deriv Bot XML exported and checked as well-formed for "+data.contract+" on "+data.market+". This is a one-contract template: it does not include predictive entry logic, loss limits or take-profit controls. Import into Deriv Bot, select a DEMO account, inspect the blocks and test manually. Never run this file on a real account.");}catch(e){status("form-status",e.message)}});
+$("export-xml").addEventListener("click",()=>{try{const data=payload();data.currency=$("bot-currency").value;const xml=derivXml(data,{signal:"NO TRADE",validated:false,configuration_match:false,execution_permission:false,reason:"No independently replicated contract-specific signal is approved."});const blob=new Blob([xml],{type:"text/xml;charset=utf-8"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"777-strategy")+".xml";a.click();URL.revokeObjectURL(a.href);status("form-status","SAFE XML exported for "+data.contract+" on "+data.market+". Research decision: NO TRADE. The file uses Deriv Bot trade-definition Blockly blocks but deliberately contains NO purchase block because no contract-specific validated signal is approved. Import only to inspect the workspace structure; it cannot place a trade.");}catch(e){status("form-status",e.message)}});
 $("export").addEventListener("click",()=>{const data=payload();const blob=new Blob([JSON.stringify({format:"777-godmode-strategy-v1",strategy:data,execution_enabled:false},null,2)],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=(data.name.toLowerCase().replace(/[^a-z0-9]+/g,"-")||"strategy")+".json";a.click();URL.revokeObjectURL(a.href);status("form-status","Research configuration exported. It is not an executable Deriv Bot XML file.")});
 loadDerivMarkets().then(()=>loadDerivContracts()).catch(()=>{});
 $("bot-market").addEventListener("change",()=>loadDerivContracts().catch(()=>{}));
