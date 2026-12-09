@@ -223,6 +223,39 @@ def require_user(request):
     if not user: raise HTTPException(401, "Sign in required")
     return user
 
+@app.get("/health")
+@app.get("/api/health")
+def application_health():
+    """Unauthenticated, read-only readiness probe for the web process and database."""
+    checked_at = now()
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1")).scalar_one()
+        database = "connected"
+        status = "ok"
+        http_status = 200
+    except Exception as exc:
+        # Do not expose connection strings, SQL, or driver details to callers.
+        logger.warning("Health probe database check failed: %s", type(exc).__name__)
+        database = "unavailable"
+        status = "degraded"
+        http_status = 503
+    return JSONResponse(
+        status_code=http_status,
+        content={
+            "status": status,
+            "service": "777 GODMODE AI",
+            "version": app.version,
+            "database": database,
+            "checked_at": checked_at,
+            "mode": "research",
+            "live_trading_enabled": False,
+            "execution_enabled": False,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/")
 def home(request: Request):
     return RedirectResponse("/dashboard" if current_user(request) else "/login", status_code=303)
