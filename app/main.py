@@ -277,6 +277,11 @@ def bot_studio(request: Request):
     require_user(request)
     return open(os.path.join(BASE_DIR, "static", "bot-studio.html"), encoding="utf-8").read()
 
+@app.get("/community-bot", response_class=HTMLResponse)
+def community_bot(request: Request):
+    require_user(request)
+    return open(os.path.join(BASE_DIR, "static", "community-bot.html"), encoding="utf-8").read()
+
 @app.get("/api/bots")
 def list_bots(request: Request):
     user = require_user(request)
